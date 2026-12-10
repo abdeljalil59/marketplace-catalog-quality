@@ -27,7 +27,13 @@ class HexagonalArchitectureTest {
     void applicationNeDependPasDeInfrastructure() {
         noClasses().that().resideInAPackage("..application..")
                 .should().dependOnClassesThat().resideInAPackage("..infrastructure..")
-                .allowEmptyShould(true)
+                .check(classes);
+    }
+
+    @Test
+    void applicationNeDependPasDeSpring() {
+        noClasses().that().resideInAPackage("..application..")
+                .should().dependOnClassesThat().resideInAPackage("org.springframework..")
                 .check(classes);
     }
 }
