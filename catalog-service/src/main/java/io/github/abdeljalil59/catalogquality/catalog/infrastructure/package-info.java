@@ -1,0 +1,1 @@
+package io.github.abdeljalil59.catalogquality.catalog.infrastructure;
