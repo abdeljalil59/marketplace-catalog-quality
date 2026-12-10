@@ -8,7 +8,7 @@ Toutes les commandes sauf « Soumettre » agissent sur un modèle existant : ell
 
 | Commande | Ce qu'il faut fournir | Règle vérifiée (refus si violée) | Événement |
 | --- | --- | --- | --- |
-| Soumettre un modèle | Nom, catégorie, attributs, vendeur | Le nom n'est pas vide | `ModeleSoumis` |
+| Soumettre un modèle | Nom, catégorie, attributs, vendeur, axes | Le nom n'est pas vide | `ModeleSoumis` |
 | Ajouter un variant | Identifiant du modèle, une valeur par axe | Pas de combinaison en double ; une valeur pour chaque axe | `VariantAjoute` |
 | Classer un modèle | Identifiant du modèle, catégorie | La catégorie existe | `ModeleClasse` |
 | Corriger un modèle | Identifiant du modèle, nom et attributs modifiés | Le nom n'est pas vide | `ModeleCorrige` |
