@@ -20,7 +20,6 @@ class HexagonalArchitectureTest {
         noClasses().that().resideInAPackage("..domain..")
                 .should().dependOnClassesThat()
                 .resideInAnyPackage("..application..", "..infrastructure..", "org.springframework..")
-                .allowEmptyShould(true)
                 .check(classes);
     }
 
