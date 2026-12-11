@@ -16,6 +16,7 @@ import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+import java.util.stream.IntStream;
 
 @Component
 public class ModeleRepositoryMongo implements ModeleRepository {
@@ -32,8 +33,10 @@ public class ModeleRepositoryMongo implements ModeleRepository {
     @Override
     public void sauvegarder(Modele modele) {
         ModeleDocument document = versDocument(modele);
-        List<OutboxDocument> evenements = modele.evenementsProduits().stream()
-                .map(ModeleRepositoryMongo::versOutbox)
+        Instant maintenant = Instant.now();
+        List<EvenementDomaine> produits = modele.evenementsProduits();
+        List<OutboxDocument> evenements = IntStream.range(0, produits.size())
+                .mapToObj(rang -> versOutbox(produits.get(rang), maintenant, rang))
                 .toList();
         transaction.executeWithoutResult(statut -> {
             mongoTemplate.save(document);
@@ -75,7 +78,7 @@ public class ModeleRepositoryMongo implements ModeleRepository {
                 variants);
     }
 
-    private static OutboxDocument versOutbox(EvenementDomaine evenement) {
+    private static OutboxDocument versOutbox(EvenementDomaine evenement, Instant occurredAt, int rang) {
         Map<String, Object> data = new LinkedHashMap<>();
         String type;
         UUID modeleId;
@@ -97,6 +100,6 @@ public class ModeleRepositoryMongo implements ModeleRepository {
         }
         return new OutboxDocument(
                 UUID.randomUUID().toString(), type, 1, modeleId.toString(),
-                Instant.now(), data, "EN_ATTENTE");
+                occurredAt, data, "EN_ATTENTE", rang);
     }
 }

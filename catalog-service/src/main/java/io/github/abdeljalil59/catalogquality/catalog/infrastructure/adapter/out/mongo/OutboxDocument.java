@@ -13,5 +13,6 @@ public record OutboxDocument(
         String cle,
         Instant occurredAt,
         Map<String, Object> data,
-        String statut) {
+        String statut,
+        int rang) {
 }

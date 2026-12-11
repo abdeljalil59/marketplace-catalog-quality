@@ -124,7 +124,7 @@ class ModeleRepositoryMongoTest {
         mongoTemplate.indexOps(OutboxDocument.class)
                 .createIndex(new Index().on("type", Sort.Direction.ASC).unique());
         mongoTemplate.insert(new OutboxDocument(
-                "deja-la", "ModeleSoumis", 1, "x", Instant.now(), Map.of(), "EN_ATTENTE"));
+                "deja-la", "ModeleSoumis", 1, "x", Instant.now(), Map.of(), "EN_ATTENTE", 0));
         Modele modele = perceuseXr();
 
         assertThrows(RuntimeException.class, () -> repository.sauvegarder(modele));

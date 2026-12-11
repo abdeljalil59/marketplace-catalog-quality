@@ -92,4 +92,16 @@ class OutboxRelaisTest {
         assertEquals(0L, nombreAvecStatut("ENVOYE"));
         assertTrue(publies.isEmpty());
     }
+
+
+    @Test
+    void lesEvenementsSontPublieesDansLOrdreOuIlsOntEteProduits() {
+        OutboxRelais relais = new OutboxRelais(mongoTemplate, publies::add);
+
+        relais.relayer();
+
+        assertEquals("ModeleSoumis", publies.get(0).type());
+        assertEquals("VariantAjoute", publies.get(1).type());
+        assertEquals(List.of(0, 1), publies.stream().map(OutboxDocument::rang).toList());
+    }
 }
