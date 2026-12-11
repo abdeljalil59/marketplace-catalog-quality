@@ -38,6 +38,15 @@ public final class Modele {
         return modele;
     }
 
+    public static Modele reconstituer(UUID id, String nom, String categorie,
+                                      Map<String, String> attributs, String vendeur,
+                                      List<String> axes, List<Variant> variants) {
+        Modele modele = new Modele(id, nom, categorie,
+                Map.copyOf(attributs), vendeur, Set.copyOf(axes));
+        modele.variants.addAll(variants);
+        return modele;
+    }
+
     public void ajouterVariant(Map<String, String> valeursParAxe) {
         if (!valeursParAxe.keySet().equals(axes)) {
             throw new InvariantViole("Le variant doit avoir une valeur pour chaque axe : " + axes);
@@ -56,6 +65,22 @@ public final class Modele {
 
     public String nom() {
         return nom;
+    }
+
+    public String categorie() {
+        return categorie;
+    }
+
+    public Map<String, String> attributs() {
+        return attributs;
+    }
+
+    public String vendeur() {
+        return vendeur;
+    }
+
+    public Set<String> axes() {
+        return axes;
     }
 
     public List<Variant> variants() {
