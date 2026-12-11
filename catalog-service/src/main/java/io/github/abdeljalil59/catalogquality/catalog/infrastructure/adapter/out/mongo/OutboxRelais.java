@@ -20,7 +20,7 @@ public class OutboxRelais {
     public int relayer() {
         List<OutboxDocument> enAttente = mongoTemplate.find(
                 new Query(Criteria.where("statut").is("EN_ATTENTE"))
-                        .with(Sort.by("occurredAt")),
+                        .with(Sort.by("occurredAt", "rang")),
                 OutboxDocument.class);
 
         for (OutboxDocument evenement : enAttente) {
