@@ -1,26 +1,44 @@
 package io.github.abdeljalil59.catalogquality.catalog.infrastructure.adapter.out.mongo;
 
 import io.github.abdeljalil59.catalogquality.catalog.application.port.out.ModeleRepository;
+import io.github.abdeljalil59.catalogquality.catalog.domain.EvenementDomaine;
 import io.github.abdeljalil59.catalogquality.catalog.domain.Modele;
+import io.github.abdeljalil59.catalogquality.catalog.domain.ModeleSoumis;
 import io.github.abdeljalil59.catalogquality.catalog.domain.Variant;
+import io.github.abdeljalil59.catalogquality.catalog.domain.VariantAjoute;
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 public class ModeleRepositoryMongo implements ModeleRepository {
 
     private final MongoTemplate mongoTemplate;
+    private final TransactionTemplate transaction;
 
     public ModeleRepositoryMongo(MongoTemplate mongoTemplate) {
         this.mongoTemplate = mongoTemplate;
+        this.transaction = new TransactionTemplate(
+                new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory()));
     }
 
     @Override
     public void sauvegarder(Modele modele) {
-        mongoTemplate.save(versDocument(modele));
+        ModeleDocument document = versDocument(modele);
+        List<OutboxDocument> evenements = modele.evenementsProduits().stream()
+                .map(ModeleRepositoryMongo::versOutbox)
+                .toList();
+        transaction.executeWithoutResult(statut -> {
+            mongoTemplate.save(document);
+            evenements.forEach(evenement -> mongoTemplate.insert(evenement));
+        });
     }
 
     @Override
@@ -55,5 +73,30 @@ public class ModeleRepositoryMongo implements ModeleRepository {
                 document.vendeur(),
                 document.axes(),
                 variants);
+    }
+
+    private static OutboxDocument versOutbox(EvenementDomaine evenement) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        String type;
+        UUID modeleId;
+        switch (evenement) {
+            case ModeleSoumis soumis -> {
+                type = "ModeleSoumis";
+                modeleId = soumis.modeleId();
+                data.put("nom", soumis.nom());
+                data.put("categorie", soumis.categorie());
+                data.put("vendeur", soumis.vendeur());
+                data.put("attributs", soumis.attributs());
+                data.put("axes", List.copyOf(soumis.axes()));
+            }
+            case VariantAjoute ajoute -> {
+                type = "VariantAjoute";
+                modeleId = ajoute.modeleId();
+                data.put("valeurs", ajoute.valeursParAxe());
+            }
+        }
+        return new OutboxDocument(
+                UUID.randomUUID().toString(), type, 1, modeleId.toString(),
+                Instant.now(), data, "EN_ATTENTE");
     }
 }
