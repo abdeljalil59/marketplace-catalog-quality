@@ -34,7 +34,8 @@ public final class Modele {
         }
         Modele modele = new Modele(UUID.randomUUID(), nom, categorie,
                 Map.copyOf(attributs), vendeur, Set.copyOf(axes));
-        modele.evenements.add(new ModeleSoumis(modele.id, nom));
+        modele.evenements.add(new ModeleSoumis(
+                modele.id, nom, categorie, vendeur, modele.attributs, modele.axes));
         return modele;
     }
 
