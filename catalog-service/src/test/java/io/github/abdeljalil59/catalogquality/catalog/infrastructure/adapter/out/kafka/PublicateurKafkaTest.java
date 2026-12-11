@@ -24,6 +24,8 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import io.github.abdeljalil59.catalogquality.catalog.infrastructure.adapter.out.mongo.EvenementImpubliable;
 
 @Testcontainers
 class PublicateurKafkaTest {
@@ -101,5 +103,15 @@ class PublicateurKafkaTest {
         assertEquals(2, messages.size());
         assertTrue(messages.get(0).value().contains("\"eventId\":\"evt-1\""));
         assertTrue(messages.get(1).value().contains("\"eventId\":\"evt-2\""));
+    }
+
+
+    @Test
+    void unEvenementTropGrosEstDeclareImpubliable() {
+        OutboxDocument enorme = new OutboxDocument(
+                "evt-gros", "ModeleSoumis", 1, "modele-42", Instant.parse("2026-12-11T10:00:00Z"),
+                Map.of("nom", "x".repeat(2_000_000)), "EN_ATTENTE", 0);
+
+        assertThrows(EvenementImpubliable.class, () -> publicateur.publier(enorme));
     }
 }

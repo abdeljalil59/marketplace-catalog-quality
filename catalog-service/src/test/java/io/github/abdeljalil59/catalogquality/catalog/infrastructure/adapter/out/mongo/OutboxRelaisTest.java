@@ -104,4 +104,45 @@ class OutboxRelaisTest {
         assertEquals("VariantAjoute", publies.get(1).type());
         assertEquals(List.of(0, 1), publies.stream().map(OutboxDocument::rang).toList());
     }
+
+
+    @Test
+    void unEvenementImpubliableEstMarqueEchecEtLesAutresClesContinuent() {
+        Modele autre = Modele.soumettre(
+                "Scie", "Outillage", Map.of("marque", "Makita"),
+                "vendeur-2", List.of("taille"));
+        new ModeleRepositoryMongo(mongoTemplate).sauvegarder(autre);
+        OutboxRelais relais = new OutboxRelais(mongoTemplate, evenement -> {
+            if (evenement.cle().equals(autre.id().toString())) {
+                throw new EvenementImpubliable("trop gros");
+            }
+            publies.add(evenement);
+        });
+
+        int nombre = relais.relayer();
+
+        assertEquals(2, nombre);
+        assertEquals(2, publies.size());
+        assertEquals(2L, nombreAvecStatut("ENVOYE"));
+        assertEquals(1L, nombreAvecStatut("ECHEC"));
+        assertEquals(0L, nombreAvecStatut("EN_ATTENTE"));
+    }
+
+    @Test
+    void lesEvenementsSuivantsDeLaMemeCleRestentBloquesApresUnEchec() {
+        OutboxRelais relais = new OutboxRelais(mongoTemplate, evenement -> {
+            if (evenement.type().equals("ModeleSoumis")) {
+                throw new EvenementImpubliable("trop gros");
+            }
+            publies.add(evenement);
+        });
+
+        relais.relayer();
+        int secondPassage = relais.relayer();
+
+        assertEquals(0, secondPassage);
+        assertTrue(publies.isEmpty());
+        assertEquals(1L, nombreAvecStatut("ECHEC"));
+        assertEquals(1L, nombreAvecStatut("EN_ATTENTE"));
+    }
 }
