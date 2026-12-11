@@ -86,6 +86,7 @@ class PublicateurKafkaTest {
         assertTrue(corps.contains("\"eventId\":\"evt-1\""));
         assertTrue(corps.contains("\"type\":\"ModeleSoumis\""));
         assertTrue(corps.contains("\"version\":1"));
+        assertTrue(corps.contains("\"aggregateId\":\"modele-42\""));
         assertTrue(corps.contains("\"occurredAt\":\"2026-12-11T10:00:00Z\""));
         assertTrue(corps.contains("\"nom\":\"Perceuse XR\""));
     }

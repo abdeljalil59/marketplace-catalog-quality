@@ -40,6 +40,7 @@ public class PublicateurKafka implements PublicateurMessages {
         enveloppe.put("eventId", evenement.id());
         enveloppe.put("type", evenement.type());
         enveloppe.put("version", evenement.version());
+        enveloppe.put("aggregateId", evenement.cle());
         enveloppe.put("occurredAt", evenement.occurredAt().toString());
         enveloppe.put("data", evenement.data());
         return JSON.writeValueAsString(enveloppe);
