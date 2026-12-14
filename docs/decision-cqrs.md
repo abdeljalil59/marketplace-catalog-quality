@@ -25,3 +25,13 @@ Le modèle d'écriture (`Modele`, collection `modeles`) est conçu pour protége
 - La vue est reconstructible à tout moment en rejouant les événements.
 - Alternative écartée pour l'instant : projection asynchrone depuis Kafka (cohérence à terme). Les requêtes de lecture ne changeraient pas.
 - Limite : écriture et lecture partagent le même service et la même base.
+
+
+## Compteur de variants
+
+La vue garde un compteur `nombreDeVariants`, incrémenté seulement quand le variant vient réellement d'être ajouté au tableau (`$addToSet` signale alors une modification). Les listes et statistiques lisent ce compteur sans toucher aux tableaux.
+
+## Index de la vue
+
+- `(categorie, vendeur)` : filtre par catégorie, ou par catégorie et vendeur.
+- `vendeur` : filtre par vendeur seul.

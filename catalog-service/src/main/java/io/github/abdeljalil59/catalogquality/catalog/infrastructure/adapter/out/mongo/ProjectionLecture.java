@@ -1,5 +1,6 @@
 package io.github.abdeljalil59.catalogquality.catalog.infrastructure.adapter.out.mongo;
 
+import com.mongodb.client.result.UpdateResult;
 import io.github.abdeljalil59.catalogquality.catalog.domain.EvenementDomaine;
 import io.github.abdeljalil59.catalogquality.catalog.domain.ModeleSoumis;
 import io.github.abdeljalil59.catalogquality.catalog.domain.VariantAjoute;
@@ -28,12 +29,21 @@ public class ProjectionLecture {
                             .setOnInsert("vendeur", soumis.vendeur())
                             .setOnInsert("attributs", soumis.attributs())
                             .setOnInsert("axes", List.copyOf(soumis.axes()))
-                            .setOnInsert("variants", List.of()),
+                            .setOnInsert("variants", List.of())
+                            .setOnInsert("nombreDeVariants", 0),
                     ModeleLectureDocument.class);
-            case VariantAjoute ajoute -> mongoTemplate.updateFirst(
-                    parIdentifiant(ajoute.modeleId()),
-                    new Update().addToSet("variants", ajoute.valeursParAxe()),
-                    ModeleLectureDocument.class);
+            case VariantAjoute ajoute -> {
+                UpdateResult ajout = mongoTemplate.updateFirst(
+                        parIdentifiant(ajoute.modeleId()),
+                        new Update().addToSet("variants", ajoute.valeursParAxe()),
+                        ModeleLectureDocument.class);
+                if (ajout.getModifiedCount() > 0) {
+                    mongoTemplate.updateFirst(
+                            parIdentifiant(ajoute.modeleId()),
+                            new Update().inc("nombreDeVariants", 1),
+                            ModeleLectureDocument.class);
+                }
+            }
         }
     }
 
