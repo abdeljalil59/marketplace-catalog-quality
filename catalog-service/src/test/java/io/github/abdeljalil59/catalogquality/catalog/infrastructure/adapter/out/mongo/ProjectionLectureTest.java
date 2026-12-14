@@ -76,6 +76,7 @@ class ProjectionLectureTest {
         assertEquals(Map.of("marque", "Bosch"), vue.attributs());
         assertEquals(Set.of("puissance", "couleur"), Set.copyOf(vue.axes()));
         assertEquals(2, vue.variants().size());
+        assertEquals(2, vue.nombreDeVariants());
         assertTrue(vue.variants().contains(Map.of("puissance", "18 V", "couleur", "rouge")));
     }
 
@@ -89,6 +90,7 @@ class ProjectionLectureTest {
         repository.sauvegarder(relu);
 
         assertEquals(3, vue(modele).variants().size());
+        assertEquals(3, vue(modele).nombreDeVariants());
         assertEquals(1L, mongoTemplate.count(
                 new org.springframework.data.mongodb.core.query.Query(), ModeleLectureDocument.class));
     }

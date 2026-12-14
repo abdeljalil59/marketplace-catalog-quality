@@ -13,5 +13,6 @@ public record ModeleLectureDocument(
         String vendeur,
         Map<String, String> attributs,
         List<String> axes,
-        List<Map<String, String>> variants) {
+        List<Map<String, String>> variants,
+        int nombreDeVariants) {
 }
