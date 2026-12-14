@@ -22,7 +22,13 @@ public final class EvaluationQualite {
     }
 
     public static EvaluationQualite creer(UUID modeleId, String nom, Map<String, String> attributs) {
+        return reconstituer(modeleId, nom, attributs, 0);
+    }
+
+    public static EvaluationQualite reconstituer(
+            UUID modeleId, String nom, Map<String, String> attributs, int nombreDeVariants) {
         EvaluationQualite evaluation = new EvaluationQualite(modeleId, nom, Map.copyOf(attributs));
+        evaluation.nombreDeVariants = nombreDeVariants;
         evaluation.evaluer();
         return evaluation;
     }
