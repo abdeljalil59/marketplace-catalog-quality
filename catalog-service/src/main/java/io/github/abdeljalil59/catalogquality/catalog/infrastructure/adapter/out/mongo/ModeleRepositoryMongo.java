@@ -12,22 +12,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.IntStream;
+
+
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
-import java.util.stream.IntStream;
 
 @Component
 public class ModeleRepositoryMongo implements ModeleRepository {
 
     private final MongoTemplate mongoTemplate;
     private final TransactionTemplate transaction;
+    private final ProjectionLecture projection;
 
     public ModeleRepositoryMongo(MongoTemplate mongoTemplate) {
         this.mongoTemplate = mongoTemplate;
         this.transaction = new TransactionTemplate(
                 new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory()));
+        this.projection = new ProjectionLecture(mongoTemplate);
     }
 
     @Override
@@ -41,6 +45,7 @@ public class ModeleRepositoryMongo implements ModeleRepository {
         transaction.executeWithoutResult(statut -> {
             mongoTemplate.save(document);
             evenements.forEach(evenement -> mongoTemplate.insert(evenement));
+            produits.forEach(projection::appliquer);
         });
     }
 
