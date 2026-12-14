@@ -86,4 +86,13 @@ class EvaluationQualiteTest {
                 List.of("NOM_TROP_COURT", "MARQUE_ABSENTE", "AUCUN_VARIANT"),
                 codes(evaluation));
     }
+
+    @Test
+    void reconstituerRecalculeLesConstatsAPartirDeLEtatStocke() {
+        EvaluationQualite evaluation = EvaluationQualite.reconstituer(
+                UUID.randomUUID(), "Perceuse XR", Map.of("marque", "Bosch"), 2);
+
+        assertEquals(2, evaluation.nombreDeVariants());
+        assertTrue(evaluation.estConforme());
+    }
 }
