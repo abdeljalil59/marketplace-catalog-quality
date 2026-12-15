@@ -11,9 +11,9 @@
 
     <modules>
         <module>catalog-service</module>
-		<module>quality-service</module>
+        <module>quality-service</module>
+        <module>notification-service</module>
     </modules>
-
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
