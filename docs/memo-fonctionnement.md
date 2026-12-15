@@ -187,7 +187,7 @@ Ce que le vendeur doit faire pour vérifier :
 - Les secrets sont stockés en clair en base : à chiffrer ou à confier à un coffre-fort pour de vrais vendeurs.
 - Une seule instance du service doit envoyer les livraisons : avec plusieurs, un même envoi pourrait partir deux fois (il faudrait verrouiller les lignes avec `FOR UPDATE SKIP LOCKED`).
 - L'adaptateur accepte aussi `http://` : pour de vrais vendeurs, n'accepter que `https://` et refuser les adresses internes.
-- Il n'y a pas encore d'endpoint pour enregistrer un abonnement : `AbonnementRepositoryPostgres.enregistrer` est utilisé par les tests.
+- Il n'y a pas encore d'endpoint pour enregistrer un abonnement : `AbonnementRepositoryPostgres.enregistrer` est utilisé par les tests ; pour l'essai à la main, l'abonnement est inséré en SQL.
 
 ## Architecture hexagonale et règles du code
 
@@ -227,24 +227,39 @@ Chaque service est découpé en trois couches, et les dépendances ne vont que d
 
 ### Docker Compose
 
-Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). PostgreSQL y sera ajouté avec les applications des services qualité et notification.
+Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). Le conteneur notification-postgres (PostgreSQL 17, port 5433, base notification) sert à notification-service ; celui de quality-service viendra avec son application. Un docker compose down supprime les données (pas de volume) : pour faire une pause, utiliser docker compose stop puis docker compose start.
+
+### Essai à la main de la chaîne webhooks
+
+1. `docker compose up -d` démarre MongoDB, Kafka et PostgreSQL ; attendre que les statuts soient `healthy`.
+2. `java tools/RecepteurWebhook.java secret-du-vendeur` lance un faux vendeur sur le port 9000 : il recalcule la signature et affiche VALIDE ou INVALIDE.
+3. Lancer `NotificationApplication` dans IntelliJ (flèche verte du `main`) : Flyway crée les tables.
+4. Abonner un vendeur en SQL, puis envoyer un `ModeleSoumis` dans Kafka à la main.
+5. Le faux vendeur affiche le webhook reçu, et la table `livraison` passe à `LIVREE`.
+
+```bash
+docker exec notification-postgres psql -U notification -d notification -c "INSERT INTO abonnement (vendeur, url, secret) VALUES ('vendeur-demo', 'http://127.0.0.1:9000/webhook', 'secret-du-vendeur');"
+
+echo '{"eventId":"evt-demo-1","type":"ModeleSoumis","version":1,"aggregateId":"modele-demo-1","occurredAt":"2026-12-15T11:00:00Z","data":{"nom":"Perceuse XR","categorie":"Outillage","vendeur":"vendeur-demo","attributs":{"marque":"Bosch"},"axes":["couleur"]}}' | docker exec -i catalog-kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic catalog.modeles.v1
+```
+
+Dans Git Bash, la dernière commande se préfixe par `MSYS_NO_PATHCONV=1` (sinon le chemin `/opt/...` est déformé) ; dans PowerShell, pas de préfixe. L'abonnement doit exister avant le message, sinon l'événement est ignoré.
 
 ## Où on en est et ce qui reste
 
-Au 15 décembre 2026 : 141 tests verts au dernier état fusionné (catalogue 59, qualité 38, notification 44).
+Au 15 décembre 2026 : 158 tests verts au dernier état fusionné (catalogue 59, qualité 38, notification 61).
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT | Application Spring Boot (journalisation, configuration, démarrage) |
-| notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur | Consommateur Kafka, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, essai complet à la main |
+| notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main | Brancher le vrai catalogue à la place du message envoyé à la main |
 
 Prochaines étapes du plan :
 
-1. Brancher le consommateur Kafka et le planificateur de `notification-service`, puis lancer l'application.
-2. Essai complet à la main : soumettre un modèle dans le catalogue et voir un petit serveur de test recevoir le webhook signé.
-3. Rendre `quality-service` exécutable et refaire l'essai de bout en bout.
-4. `reporting-service` (BigQuery), portail vendeur en Vue.js, puis observabilité et finitions.
+1. Brancher le vrai catalogue : soumettre un modèle par son API et voir le faux vendeur recevoir le webhook signé (l'essai avec un message envoyé à la main dans Kafka est fait).
+2. Rendre `quality-service` exécutable et refaire l'essai de bout en bout.
+3. `reporting-service` (BigQuery), portail vendeur en Vue.js, puis observabilité et finitions.
 
 ## Glossaire
 
