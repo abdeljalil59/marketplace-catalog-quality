@@ -1,0 +1,269 @@
+# Catalog Quality : comment ça fonctionne (mémo)
+
+Dec 15, 2026 · @Robert
+
+## Vue d'ensemble
+
+Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs.
+
+| Service | Rôle | Base de données | État |
+| --- | --- | --- | --- |
+| catalog-service | Reçoit les modèles et variants des vendeurs (REST), applique les règles métier, publie les événements, répond aux requêtes de lecture | MongoDB | Complet, application Spring Boot |
+| quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Logique, adaptateurs et consommateur Kafka faits ; application Spring Boot à faire |
+| notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Domaine, cas d'usage, envoi HTTP et adaptateurs PostgreSQL faits ; consommateur Kafka, planificateur et application à faire |
+
+### Le trajet d'un événement
+
+1. Un vendeur appelle `POST /modeles` (ou `POST /modeles/{id}/variants`).
+2. Le catalogue vérifie les règles, puis enregistre en une seule transaction MongoDB : le modèle, l'événement dans l'outbox et la vue de lecture.
+3. Un relais lit l'outbox toutes les secondes et publie l'événement dans Kafka, topic `catalog.modeles.v1`.
+4. `quality-service` et `notification-service` lisent ce même topic, chacun avec son propre groupe de consommateurs : chacun reçoit donc tous les événements.
+5. La qualité recalcule les constats du modèle. La notification crée une livraison et appelle l'adresse du vendeur.
+
+*Diagram: Un événement part du catalogue et arrive chez le vendeur par webhook (trajet d'un événement · 3 services, 1 topic Kafka)*
+
+Le vendeur écrit dans le catalogue, les deux autres services lisent le même topic Kafka, et seule la notification rappelle le vendeur.
+
+## Catalogue : l'écriture et l'outbox
+
+Le catalogue est la seule source de vérité des modèles : il accepte ou refuse chaque changement, puis publie ce qui s'est passé.
+
+### Le modèle et ses variants
+
+- Un `Modele` est un agrégat : un nom, une catégorie, des attributs, un vendeur, des **axes** (par exemple puissance, couleur) et des **variants** (une valeur par axe).
+- Les variants sont embarqués dans le modèle, dans un seul document MongoDB (voir `docs/decision-variants-embarques.md`).
+- Un **invariant** est une règle dont la violation rend le changement impossible : le catalogue refuse (erreur `InvariantViole`, traduite en réponse HTTP par `GestionErreurs`). La liste exacte est dans `docs/agregat-modele.md`.
+- Une règle de **conformité** est différente : le catalogue accepte le modèle, et c'est le service qualité qui signale le manque.
+
+### Le problème que l'outbox résout
+
+Écrire en base puis publier dans Kafka, ce sont deux opérations sur deux systèmes : l'une peut réussir et l'autre échouer, et un événement serait perdu ou publié pour rien. La solution : écrire l'événement **dans la même transaction que le modèle**, dans une collection `outbox`, et le publier ensuite.
+
+1. `ModeleRepositoryMongo.sauvegarder` enregistre dans une seule transaction MongoDB : le modèle, ses événements dans l'outbox (avec un rang) et la vue de lecture.
+2. Le relais (`OutboxRelais`, déclenché toutes les secondes par `OutboxPlanificateur`) prend les événements `EN_ATTENTE`, les publie dans Kafka, attend l'accusé de réception, puis les marque `ENVOYE`.
+3. Si Kafka est en panne, la requête du vendeur réussit quand même : l'événement reste `EN_ATTENTE` et part quand Kafka revient (vérifié à la main en arrêtant le conteneur Kafka).
+4. Un événement impubliable (trop gros ou non sérialisable) passe en `ECHEC` et bloque seulement les événements suivants **du même modèle** : les autres modèles continuent.
+
+| Point | Choix |
+| --- | --- |
+| Ordre de publication | Par date de création, puis par rang dans la transaction |
+| Garantie | Au moins une fois : un événement peut arriver deux fois, donc les consommateurs doivent être idempotents |
+| Transactions MongoDB | Exigent un replica set (`rs0` dans `docker-compose.yml`, port hôte 27018) |
+
+## CQRS : un modèle pour écrire, un autre pour lire
+
+CQRS (*Command Query Responsibility Segregation*) sépare ce qui modifie les données de ce qui les lit, parce que les deux n'ont pas les mêmes besoins.
+
+|  | Écrire (commande) | Lire (requête) |
+| --- | --- | --- |
+| Question | Ce changement est-il autorisé ? | Comment afficher vite ce qu'on veut voir ? |
+| Exemple | Refuser un variant qui ne respecte pas les axes | Lister les modèles d'une catégorie avec leur nombre de variants |
+| Ce qui compte | Les règles métier, la cohérence | La rapidité, une forme adaptée à l'écran |
+| Dans le projet | `POST /modeles`, `POST /modeles/{id}/variants` → agrégat `Modele` → collection `modeles` | `GET /modeles…` → collection `modeles_lecture` |
+
+### Comment les deux côtés restent d'accord
+
+- La classe `ProjectionLecture` recopie chaque événement vers `modeles_lecture` : c'est la **projection**.
+- Elle s'exécute dans la **même transaction MongoDB** que l'écriture et l'outbox : les deux collections sont toujours cohérentes entre elles.
+- Un nouveau modèle crée sa vue (avec `setOnInsert`). Un variant est ajouté avec `$addToSet`, qui ne duplique pas un variant déjà présent.
+- La vue garde un compteur `nombreDeVariants`, incrémenté seulement quand le variant vient réellement d'être ajouté. Les listes et statistiques lisent ce compteur sans ouvrir le tableau des variants : on paie un petit coût à l'écriture pour que la lecture soit rapide.
+- Alternative notée dans `docs/decision-cqrs.md` : une projection asynchrone par Kafka (cohérence à terme, plus de pièces à faire tourner).
+
+### Les requêtes de lecture
+
+| Requête | Comportement |
+| --- | --- |
+| `GET /modeles?categorie=&vendeur=&page=&taille=` | Liste triée par nom, filtres facultatifs, page 0 par défaut, taille 20 par défaut, bornée entre 1 et 100. Une projection MongoDB ne ramène pas les variants. |
+| `GET /modeles/{id}` | Détail complet d'un modèle, ou 404 s'il n'existe pas |
+| `GET /modeles/statistiques` | Nombre de modèles et de variants par catégorie (agrégation `$group`) |
+
+Deux index servent les filtres : `(categorie, vendeur)` et `vendeur`.
+
+### Le compromis
+
+CQRS duplique des données et ajoute du code. Il vaut le coup quand la lecture est très différente de l'écriture (listes, filtres, statistiques) ou beaucoup plus fréquente, comme dans un catalogue de marketplace. Ce n'est pas obligatoirement deux bases de données (ici, une seule base, deux collections), et ce n'est pas de l'event sourcing.
+
+## Kafka : le contrat entre les services
+
+Tous les événements du catalogue passent par le topic `catalog.modeles.v1`. La clé de chaque message est l'identifiant du modèle : Kafka garde donc l'ordre des messages d'un même modèle (un `ModeleSoumis` arrive toujours avant ses `VariantAjoute`).
+
+### L'enveloppe d'un message
+
+| Champ | Contenu |
+| --- | --- |
+| `eventId` | Identifiant unique de l'événement, utilisé pour détecter les doublons |
+| `type` | `ModeleSoumis` ou `VariantAjoute` |
+| `version` | Version du contrat (1) |
+| `aggregateId` | Identifiant du modèle |
+| `occurredAt` | Date de l'événement |
+| `data` | Le contenu, selon le type (ci-dessous) |
+
+| Type | Contenu de `data` |
+| --- | --- |
+| `ModeleSoumis` | `nom`, `categorie`, `vendeur`, `attributs`, `axes` |
+| `VariantAjoute` | `valeurs` (une valeur par axe). **Pas de vendeur** : le service de notification retient lui-même « modèle → vendeur » |
+
+### Ce que tout consommateur doit gérer
+
+- **Doublons** : la livraison est « au moins une fois », donc le même `eventId` peut arriver deux fois. Chaque service est idempotent.
+- **Message illisible** (JSON cassé, champ manquant) : inutile de réessayer, le message part tout de suite dans le topic des messages morts `catalog.modeles.v1.DLT` (DLT = *dead-letter topic*).
+- **Panne temporaire** (base injoignable) : trois nouvelles tentatives après 1, 2 et 4 secondes, puis envoi dans le `.DLT`.
+
+## Qualité : évaluer chaque modèle
+
+`quality-service` ne refuse jamais rien : il évalue un modèle déjà accepté et en tire des **constats**.
+
+| Code du constat | Quand il apparaît |
+| --- | --- |
+| `NOM_TROP_COURT` | Le nom a moins de 5 caractères |
+| `MARQUE_ABSENTE` | L'attribut marque est absent |
+| `AUCUN_VARIANT` | Le modèle n'a aucun variant |
+
+- Les constats sont **dérivés** : on ne les stocke pas, on les recalcule à partir de l'état du modèle (`EvaluationQualite`). Corriger le nom ou ajouter un variant fait donc disparaître le constat sans autre manipulation.
+- Un modèle est **conforme** quand il n'a aucun constat.
+- PostgreSQL contient deux tables (Flyway) : `evaluation` (identifiant du modèle, nom, attributs en JSONB, nombre de variants) et `evenement_traite` (les `eventId` déjà vus).
+- L'idempotence : un `eventId` n'est marqué « traité » qu'**après** le succès, et la sauvegarde de l'évaluation et ce marquage se font dans une même transaction (`TraiterEvenementCatalogueTransactionnel`).
+
+## Webhooks : prévenir les vendeurs
+
+Un webhook, c'est le catalogue qui appelle l'adresse web d'un vendeur pour lui dire qu'il s'est passé quelque chose (un modèle soumis, un variant ajouté), au lieu d'attendre que le vendeur vienne demander.
+
+### Pourquoi pas le polling ?
+
+|  | Polling | Webhook |
+| --- | --- | --- |
+| Qui appelle | Le vendeur | Nous |
+| Quand | Tout le temps, même sans nouveauté | Seulement quand il se passe quelque chose |
+| Délai pour savoir | Jusqu'à l'intervalle entre deux appels | Quasi immédiat |
+| Coût | Beaucoup d'appels inutiles | Un appel par événement |
+
+### Le fonctionnement dans `notification-service`
+
+1. Le service lit un événement dans Kafka. S'il s'agit d'un `ModeleSoumis`, il retient « ce modèle appartient à ce vendeur » (table `modele_vendeur`). Pour un `VariantAjoute`, il retrouve le vendeur grâce à cette table ; si le modèle est inconnu, rien n'est diffusé.
+2. Si le vendeur a un abonnement (une URL et un secret, table `abonnement`), une **livraison** est enregistrée **avant tout envoi**, avec le statut `EN_ATTENTE`. Elle est unique pour le couple (événement, vendeur).
+3. Un planificateur appelle toutes les secondes le cas d'usage qui envoie les livraisons dues (50 au maximum par passage).
+4. Pour chacune, on calcule la signature avec le secret du vendeur, puis on envoie un `POST` JSON à son URL.
+5. Réponse `2xx` : la livraison passe en `LIVREE`. Toute autre issue : on note l'erreur et on programme une nouvelle tentative.
+
+### Les relances
+
+| Après l'échec n° | Nouvelle tentative dans |
+| --- | --- |
+| 1 | 1 minute |
+| 2 | 5 minutes |
+| 3 | 30 minutes |
+| 4 | 2 heures |
+| 5 | Abandon : la livraison passe en `ECHEC` et n'est plus retentée |
+
+Les trois statuts d'une livraison : `EN_ATTENTE` (à faire ou à refaire), `LIVREE`, `ECHEC`. Une livraison terminée ne peut plus être modifiée.
+
+### La signature
+
+Chaque appel porte deux en-têtes :
+
+- `X-Webhook-Timestamp` : l'horodatage en secondes.
+- `X-Webhook-Signature` : `sha256=` suivi de l'empreinte HMAC-SHA256, en hexadécimal, de la chaîne `<horodatage>.<corps>`, calculée avec le secret du vendeur.
+
+Ce que le vendeur doit faire pour vérifier :
+
+1. Lire l'horodatage et le corps brut du message.
+2. Recalculer l'empreinte avec son secret, de la même façon.
+3. Comparer à la signature reçue, sans que le temps de comparaison révèle quoi que ce soit (`MessageDigest.isEqual` en Java).
+4. Refuser un message dont l'horodatage est trop ancien, pour éviter qu'on rejoue un message intercepté (le code du vendeur décide de la durée ; quelques minutes est l'usage courant).
+
+### Problèmes réels et réponses
+
+| Problème | Réponse dans le code |
+| --- | --- |
+| Le site du vendeur est en panne | Livraison enregistrée avant l'envoi, puis relances |
+| Quelqu'un se fait passer pour nous | Signature HMAC avec un secret partagé |
+| Rejeu d'un vieux message | Horodatage inclus dans la signature |
+| Le même événement arrive deux fois | Une seule livraison par (événement, vendeur), contrainte `UNIQUE` en base |
+| Un vendeur très lent bloque tout | Délai maximal par appel, et une panne n'empêche pas les autres livraisons |
+| Le vendeur nous redirige ailleurs | Les redirections ne sont pas suivies (un `302` est un échec) |
+
+### Limites connues
+
+- Les secrets sont stockés en clair en base : à chiffrer ou à confier à un coffre-fort pour de vrais vendeurs.
+- Une seule instance du service doit envoyer les livraisons : avec plusieurs, un même envoi pourrait partir deux fois (il faudrait verrouiller les lignes avec `FOR UPDATE SKIP LOCKED`).
+- L'adaptateur accepte aussi `http://` : pour de vrais vendeurs, n'accepter que `https://` et refuser les adresses internes.
+- Il n'y a pas encore d'endpoint pour enregistrer un abonnement : `AbonnementRepositoryPostgres.enregistrer` est utilisé par les tests.
+
+## Architecture hexagonale et règles du code
+
+Chaque service est découpé en trois couches, et les dépendances ne vont que dans un sens : l'infrastructure connaît l'application, l'application connaît le domaine, jamais l'inverse.
+
+| Couche | Contenu | Peut dépendre de |
+| --- | --- | --- |
+| `domain` | Les objets et règles métier (`Livraison`, `PolitiqueDeRelance`, `SignatureWebhook`, `Modele`…) | Le JDK seulement |
+| `application` | Les cas d'usage (`...Handler`) et les **ports** : `port.in` = ce que le service sait faire, `port.out` = ce dont il a besoin | Le domaine |
+| `infrastructure` | Les **adaptateurs** qui branchent le monde réel (REST, Kafka, MongoDB, PostgreSQL, HTTP) et la configuration | Tout |
+
+- Un **port** est une interface. Exemple : `EnvoiWebhook` (port de sortie) est implémenté par `EnvoiWebhookHttp` (adaptateur) ; le cas d'usage ne sait pas qu'il parle en HTTP.
+- Conséquence : on teste les cas d'usage avec de faux adaptateurs en mémoire, sans Docker.
+- Les règles sont vérifiées par des tests **ArchUnit** (`ArchitectureTest`) : le domaine ne dépend que du JDK ; l'application ne dépend ni de l'infrastructure ni de Spring.
+- Paquets : `io.github.abdeljalil59.catalogquality.<catalog|quality|notification>` suivis de `domain`, `application`, `infrastructure`.
+- Maven : un projet racine `marketplace-catalog-quality` et un module par service, avec Java 25, Spring Boot 4.1.3 (import du BOM), Testcontainers 2.0.5, JUnit 6.1.3 et ArchUnit 1.5.1.
+
+## Méthode de travail : TDD et Git
+
+### Le cycle d'un paquet
+
+1. Créer la branche : `git switch main`, `git pull`, `git switch -c feature/CQ-<n>-description`.
+2. Écrire les **tests d'abord**, puis lancer `mvn -pl <module> test` : on doit voir une erreur de compilation ou des tests rouges.
+3. Écrire le code, puis lancer `mvn -pl <module> verify` : tout doit être vert, avec `BUILD SUCCESS`.
+4. Depuis la **racine** du dépôt : `git add .`, `git status` (vérifier la liste), `git commit -m "CQ-<n> ..."`, `git push --set-upstream origin <branche>`.
+5. Ouvrir la pull request, attendre le job `build` (`mvn -B verify`) vert, fusionner.
+6. Après la fusion seulement : `git switch main`, `git pull`, `git branch -d <branche>`.
+
+### Pièges rencontrés
+
+- Ouvrir IntelliJ sur le dossier **racine**, pas sur un seul module.
+- Créer chaque fichier dans le bon module (clic droit sur le module concerné) : un fichier créé dans le mauvais module a déjà fait apparaître une dépendance cyclique.
+- Ne jamais cliquer sur « Add dependency » : IntelliJ modifie alors les `pom.xml` à ta place.
+- Docker Desktop doit tourner pour les tests Testcontainers (MongoDB, Kafka, PostgreSQL).
+- Ton MongoDB installé sur Windows occupe le port 27017 : celui de Docker est publié sur 27018.
+- Toujours lire `git status` avant de commiter : il ne doit lister que des fichiers du module attendu.
+
+### Docker Compose
+
+Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). PostgreSQL y sera ajouté avec les applications des services qualité et notification.
+
+## Où on en est et ce qui reste
+
+Au 15 décembre 2026 : 141 tests verts au dernier état fusionné (catalogue 59, qualité 38, notification 44).
+
+| Service | Fait | Reste |
+| --- | --- | --- |
+| catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
+| quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT | Application Spring Boot (journalisation, configuration, démarrage) |
+| notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur | Consommateur Kafka, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, essai complet à la main |
+
+Prochaines étapes du plan :
+
+1. Brancher le consommateur Kafka et le planificateur de `notification-service`, puis lancer l'application.
+2. Essai complet à la main : soumettre un modèle dans le catalogue et voir un petit serveur de test recevoir le webhook signé.
+3. Rendre `quality-service` exécutable et refaire l'essai de bout en bout.
+4. `reporting-service` (BigQuery), portail vendeur en Vue.js, puis observabilité et finitions.
+
+## Glossaire
+
+| Terme | Sens dans le projet |
+| --- | --- |
+| Agrégat | Un groupe d'objets modifiés ensemble et protégés par ses règles (`Modele` et ses variants) |
+| Invariant | Règle que l'agrégat refuse de violer |
+| Port / adaptateur | Interface décrite par l'application / classe qui la branche au monde réel |
+| Outbox | Table où l'on écrit les événements à publier, dans la même transaction que les données |
+| Idempotent | Qui donne le même résultat qu'on le fasse une ou deux fois |
+| CQRS | Séparer le modèle d'écriture du modèle de lecture |
+| Projection | Copie mise à jour à chaque événement pour servir la lecture |
+| Topic | Fil de messages Kafka |
+| Groupe de consommateurs | Ensemble d'instances qui se partagent un topic ; chaque service a le sien |
+| DLT | *Dead-letter topic* : où vont les messages qu'on ne peut pas traiter |
+| Webhook | Appel HTTP que nous faisons à l'adresse d'un vendeur quand il se passe quelque chose |
+| HMAC-SHA256 | Empreinte d'un message calculée avec un secret partagé, qui prouve l'origine et l'intégrité |
+| Replica set | Mode de MongoDB nécessaire aux transactions |
+| Flyway | Outil qui applique les scripts de création de tables dans l'ordre |
+| Testcontainers | Bibliothèque qui démarre de vrais conteneurs (MongoDB, Kafka, PostgreSQL) pour les tests |
+| TDD | Écrire le test, le voir échouer, écrire le code, le voir réussir |
+| ArchUnit | Bibliothèque qui vérifie les règles d'architecture dans des tests |
