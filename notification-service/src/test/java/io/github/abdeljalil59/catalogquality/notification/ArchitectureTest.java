@@ -20,4 +20,12 @@ class ArchitectureTest {
                 .resideOutsideOfPackages("..domain..", "java..", "javax..")
                 .check(CLASSES);
     }
+
+    @Test
+    void lApplicationNeDependNiDeLInfrastructureNiDeSpring() {
+        noClasses().that().resideInAPackage("..application..")
+                .should().dependOnClassesThat()
+                .resideInAnyPackage("..infrastructure..", "org.springframework..")
+                .check(CLASSES);
+    }
 }
