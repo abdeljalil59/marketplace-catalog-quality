@@ -1,6 +1,8 @@
 # Catalog Quality : comment ça fonctionne (mémo)
 
-Dec 15, 2026 · @Robert
+Mis à jour le 16 décembre 2026 · Robert
+
+> Ce fichier est la référence du dépôt : il est mis à jour dans la même branche que le code qu'il décrit.
 
 ## Vue d'ensemble
 
@@ -9,8 +11,8 @@ Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogu
 | Service | Rôle | Base de données | État |
 | --- | --- | --- | --- |
 | catalog-service | Reçoit les modèles et variants des vendeurs (REST), applique les règles métier, publie les événements, répond aux requêtes de lecture | MongoDB | Complet, application Spring Boot |
-| quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Logique, adaptateurs et consommateur Kafka faits ; application Spring Boot à faire |
-| notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Domaine, cas d'usage, envoi HTTP et adaptateurs PostgreSQL faits ; consommateur Kafka, planificateur et application à faire |
+| quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Complet, application Spring Boot |
+| notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Complet, application Spring Boot |
 
 ### Le trajet d'un événement
 
@@ -20,7 +22,17 @@ Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogu
 4. `quality-service` et `notification-service` lisent ce même topic, chacun avec son propre groupe de consommateurs : chacun reçoit donc tous les événements.
 5. La qualité recalcule les constats du modèle. La notification crée une livraison et appelle l'adresse du vendeur.
 
-*Diagram: Un événement part du catalogue et arrive chez le vendeur par webhook (trajet d'un événement · 3 services, 1 topic Kafka)*
+```mermaid
+flowchart LR
+    V["Vendeur"] -->|"POST /modeles"| C["catalog-service"]
+    C -->|"une transaction"| M[("MongoDB<br/>modèle + outbox + lecture")]
+    C -->|"relais de l'outbox"| K{{"Kafka<br/>catalog.modeles.v1"}}
+    K --> Q["quality-service"]
+    K --> N["notification-service"]
+    Q --> PQ[("PostgreSQL quality")]
+    N --> PN[("PostgreSQL notification")]
+    N -->|"webhook signé"| V
+```
 
 Le vendeur écrit dans le catalogue, les deux autres services lisent le même topic Kafka, et seule la notification rappelle le vendeur.
 
@@ -227,7 +239,7 @@ Chaque service est découpé en trois couches, et les dépendances ne vont que d
 
 ### Docker Compose
 
-Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). Le conteneur notification-postgres (PostgreSQL 17, port 5433, base notification) sert à notification-service ; celui de quality-service viendra avec son application. Un docker compose down supprime les données (pas de volume) : pour faire une pause, utiliser docker compose stop puis docker compose start.
+Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). Le conteneur notification-postgres (PostgreSQL 17, port 5433, base notification) sert à notification-service ; quality-postgres (PostgreSQL 17, port 5434, base quality) sert à quality-service. Un docker compose down supprime les données (pas de volume) : pour faire une pause, utiliser docker compose stop puis docker compose start.
 
 ### Essai à la main de la chaîne webhooks
 
@@ -245,21 +257,22 @@ echo '{"eventId":"evt-demo-1","type":"ModeleSoumis","version":1,"aggregateId":"m
 
 Dans Git Bash, la dernière commande se préfixe par `MSYS_NO_PATHCONV=1` (sinon le chemin `/opt/...` est déformé) ; dans PowerShell, pas de préfixe. L'abonnement doit exister avant le message, sinon l'événement est ignoré.
 
+Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApplication`, soumettre un modèle par `POST http://localhost:8080/modeles`, puis lire la table `evaluation` dans `quality-postgres` et la table `livraison` dans `notification-postgres`. Les anciens événements du topic sont relus au démarrage d'un service dont le groupe Kafka est neuf (`earliest`) ; la table `evenement_traite` évite de les traiter deux fois.
+
 ## Où on en est et ce qui reste
 
-Au 15 décembre 2026 : 158 tests verts au dernier état fusionné (catalogue 59, qualité 38, notification 61).
+Au 16 décembre 2026 : 160 tests verts au dernier état fusionné (catalogue 59, qualité 40, notification 61).
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
-| quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT | Application Spring Boot (journalisation, configuration, démarrage) |
-| notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main | Brancher le vrai catalogue à la place du message envoyé à la main |
+| quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
+| notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
 
 Prochaines étapes du plan :
 
-1. Brancher le vrai catalogue : soumettre un modèle par son API et voir le faux vendeur recevoir le webhook signé (l'essai avec un message envoyé à la main dans Kafka est fait).
-2. Rendre `quality-service` exécutable et refaire l'essai de bout en bout.
-3. `reporting-service` (BigQuery), portail vendeur en Vue.js, puis observabilité et finitions.
+1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
+2. `reporting-service` (BigQuery), portail vendeur en Vue.js, puis observabilité et finitions.
 
 ## Glossaire
 
