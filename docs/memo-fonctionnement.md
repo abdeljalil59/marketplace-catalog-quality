@@ -6,13 +6,14 @@ Mis à jour le 16 décembre 2026 · Robert
 
 ## Vue d'ensemble
 
-Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs.
+Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs. Un portail Vue.js permet à un vendeur d'alimenter le catalogue depuis son navigateur.
 
 | Service | Rôle | Base de données | État |
 | --- | --- | --- | --- |
 | catalog-service | Reçoit les modèles et variants des vendeurs (REST), applique les règles métier, publie les événements, répond aux requêtes de lecture | MongoDB | Complet, application Spring Boot |
 | quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Complet, application Spring Boot |
 | notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Complet, application Spring Boot |
+| seller-portal | Portail vendeur (Vue 3) : crée un produit et ses variants en appelant le catalogue | Aucune | Création de produit et de variants |
 
 ### Le trajet d'un événement
 
@@ -201,6 +202,54 @@ Ce que le vendeur doit faire pour vérifier :
 - L'adaptateur accepte aussi `http://` : pour de vrais vendeurs, n'accepter que `https://` et refuser les adresses internes.
 - Il n'y a pas encore d'endpoint pour enregistrer un abonnement : `AbonnementRepositoryPostgres.enregistrer` est utilisé par les tests ; pour l'essai à la main, l'abonnement est inséré en SQL.
 
+## Portail vendeur (Vue.js)
+
+Le dossier `seller-portal` est une application web à part, à la racine du dépôt. Ce n'est pas un module Maven : elle a son propre `package.json` (l'équivalent du `pom.xml`) et ses dépendances sont dans `node_modules/`, jamais commité.
+
+### Les outils
+
+| Outil | Rôle |
+| --- | --- |
+| Vue 3 | Construit l'écran à partir de composants (fichiers `.vue`) |
+| Vite | Serveur de développement sur `http://localhost:5173` et fabrication de la version finale |
+| Vitest | Lance les tests, comme JUnit côté Java (`npm test`) |
+| Proxy Vite | Transmet les appels `/modeles` au catalogue (`http://localhost:8080`) : le navigateur refuse qu'une page de `localhost:5173` appelle directement `localhost:8080` (règle CORS), et le catalogue n'a pas besoin de changer |
+
+### Les dossiers
+
+```
+seller-portal/
+  index.html            page unique, point d'entrée de Vite
+  vite.config.js        proxy vers le catalogue et réglage des tests
+  package.json
+  src/
+    main.js             démarre l'application
+    App.vue             assemble les composants
+    api/                tout ce qui parle au catalogue (HTTP)
+    components/         les composants d'écran
+```
+
+Les tests sont rangés à côté du fichier qu'ils testent (`catalogApi.test.js` à côté de `catalogApi.js`). Règle de dépendance, comme en hexagonal : les composants appellent `api/`, jamais `fetch` directement.
+
+### Les composants
+
+- `api/catalogApi.js` : le seul endroit qui fait du HTTP. `soumettreModele` envoie `POST /modeles`, `ajouterVariant` envoie `POST /modeles/{id}/variants`. Un refus du catalogue devient une `ErreurCatalogue` (code HTTP et corps de la réponse).
+- `components/FormulaireModele.vue` : le formulaire « Créer un produit ». Une fois le produit créé, il annonce l'événement `cree` avec l'identifiant et les axes.
+- `components/FormulaireVariant.vue` : un champ par axe, affiché sous le premier formulaire une fois le produit créé.
+- `App.vue` : relie les deux (le formulaire de variant reçoit l'identifiant et les axes du produit créé).
+
+### Fiche technique et axes de variation
+
+- La **fiche technique** (les attributs) regroupe ce qui est identique pour toutes les versions : `marque = Bosch`, `matière = coton`.
+- Les **axes de variation** sont les *noms* des critères qui changent d'une version à l'autre : `couleur`, `taille`. On les saisit à la création du produit, sans valeurs.
+- Chaque **variant** donne ensuite une *valeur* pour chaque axe : `couleur = rouge`, `taille = XL`. Le nom de l'axe est l'étiquette qui relie le produit à ses variants.
+
+### Lancer le portail
+
+1. Démarrer les conteneurs (`docker compose start`) et l'application `CatalogServiceApplication` (port 8080).
+2. Dans `seller-portal` : `npm install` la première fois, puis `npm run dev`, et ouvrir `http://localhost:5173`.
+3. Les tests : `npm test` (24 tests, sans catalogue ni réseau : `fetch` est remplacé par un faux).
+
 ## Architecture hexagonale et règles du code
 
 Chaque service est découpé en trois couches, et les dépendances ne vont que dans un sens : l'infrastructure connaît l'application, l'application connaît le domaine, jamais l'inverse.
@@ -261,18 +310,19 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 16 décembre 2026 : 160 tests verts au dernier état fusionné (catalogue 59, qualité 40, notification 61).
+Au 16 décembre 2026 : 160 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61) et 24 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
+| seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. `reporting-service` (BigQuery), portail vendeur en Vue.js, puis observabilité et finitions.
+2. `reporting-service` (BigQuery), suite du portail vendeur (liste et détail des produits), puis observabilité et finitions.
 
 ## Glossaire
 
