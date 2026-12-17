@@ -6,7 +6,8 @@ export default defineConfig({
     server: {
         port: 5173,
         proxy: {
-            '/modeles': 'http://localhost:8080'
+            '/modeles': 'http://localhost:8080',
+            '/statistiques': 'http://localhost:8081'
         }
     },
     test: {

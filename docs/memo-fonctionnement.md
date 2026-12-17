@@ -274,7 +274,7 @@ curl -s http://localhost:8081/statistiques
 
 ### Ce qui reste
 
-Le point d'accès REST sert maintenant de base à une page de statistiques dans le portail vendeur. Le navigateur appellera le reporting sur le port 8081 : il faudra ajouter un second proxy dans `vite.config.js`.
+Le point d'accès REST alimente le bloc « Statistiques du catalogue » du portail vendeur (voir plus bas).
 
 Limites à traiter plus tard : l'enregistrement fait « regarder si l'événement existe, puis l'ajouter », ce qui laisse une petite fenêtre de doublon si deux messages identiques arrivent en même temps ; l'adaptateur n'a été essayé qu'avec l'émulateur, pas avec le vrai BigQuery (le SQL géré peut différer, et l'insertion en flux peut dépendre du type de compte Google) ; et l'émulateur tourne sans volume et garde ses données en mémoire : un conteneur recréé, ou simplement arrêté puis redémarré, repart sans données, alors que le groupe de consommateurs a déjà validé ses positions dans Kafka (pour tout relire, changer le `group-id`).
 
@@ -289,19 +289,19 @@ Le dossier `seller-portal` est une application web à part, à la racine du dép
 | Vue 3 | Construit l'écran à partir de composants (fichiers `.vue`) |
 | Vite | Serveur de développement sur `http://localhost:5173` et fabrication de la version finale |
 | Vitest | Lance les tests, comme JUnit côté Java (`npm test`) |
-| Proxy Vite | Transmet les appels `/modeles` au catalogue (`http://localhost:8080`) : le navigateur refuse qu'une page de `localhost:5173` appelle directement `localhost:8080` (règle CORS), et le catalogue n'a pas besoin de changer |
+| Proxy Vite | Transmet les appels `/modeles` au catalogue (`http://localhost:8080`) et `/statistiques` au reporting (`http://localhost:8081`) : le navigateur refuse qu'une page de `localhost:5173` appelle directement `localhost:8080` (règle CORS), et les services n'ont pas besoin de changer |
 
 ### Les dossiers
 
 ```
 seller-portal/
   index.html            page unique, point d'entrée de Vite
-  vite.config.js        proxy vers le catalogue et réglage des tests
+  vite.config.js        proxys vers le catalogue et le reporting, réglage des tests
   package.json
   src/
     main.js             démarre l'application
     App.vue             assemble les composants
-    api/                tout ce qui parle au catalogue (HTTP)
+    api/                tout ce qui parle aux services (HTTP)
     components/         les composants d'écran
 ```
 
@@ -312,7 +312,9 @@ Les tests sont rangés à côté du fichier qu'ils testent (`catalogApi.test.js`
 - `api/catalogApi.js` : le seul endroit qui fait du HTTP. `soumettreModele` envoie `POST /modeles`, `ajouterVariant` envoie `POST /modeles/{id}/variants`. Un refus du catalogue devient une `ErreurCatalogue` (code HTTP et corps de la réponse).
 - `components/FormulaireModele.vue` : le formulaire « Créer un produit ». Une fois le produit créé, il annonce l'événement `cree` avec l'identifiant et les axes.
 - `components/FormulaireVariant.vue` : un champ par axe, affiché sous le premier formulaire une fois le produit créé.
-- `App.vue` : relie les deux (le formulaire de variant reçoit l'identifiant et les axes du produit créé).
+- `api/reportingApi.js` : `lireStatistiques` envoie `GET /statistiques`. Un refus du reporting devient une `ErreurReporting` (code HTTP).
+- `components/StatistiquesCatalogue.vue` : charge les statistiques à l'affichage et montre l'un des quatre états : chargement, erreur (« indisponibles »), aucune donnée, ou deux tableaux (modèles par catégorie, par vendeur) et le nombre de variants. Le bouton « Actualiser » relit les statistiques.
+- `App.vue` : relie les composants (le formulaire de variant reçoit l'identifiant et les axes du produit créé) et affiche le bloc de statistiques en dessous.
 
 ### Fiche technique et axes de variation
 
@@ -322,9 +324,9 @@ Les tests sont rangés à côté du fichier qu'ils testent (`catalogApi.test.js`
 
 ### Lancer le portail
 
-1. Démarrer les conteneurs (`docker compose start`) et l'application `CatalogServiceApplication` (port 8080).
+1. Démarrer les conteneurs (`docker compose start`), l'application `CatalogServiceApplication` (port 8080) et, pour le bloc de statistiques, `ReportingApplication` (port 8081). Sans le reporting, le bloc affiche « indisponibles » et le reste du portail fonctionne.
 2. Dans `seller-portal` : `npm install` la première fois, puis `npm run dev`, et ouvrir `http://localhost:5173`.
-3. Les tests : `npm test` (24 tests, sans catalogue ni réseau : `fetch` est remplacé par un faux).
+3. Les tests : `npm test` (33 tests, sans catalogue ni réseau : `fetch` est remplacé par un faux).
 
 ## Architecture hexagonale et règles du code
 
@@ -386,7 +388,7 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 48) et 24 tests pour le portail vendeur.
+Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 48) et 33 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
@@ -394,12 +396,12 @@ Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notifica
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
 | reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue, point d'accès REST `GET /statistiques` | Essai avec le vrai BigQuery |
-| seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
+| seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, bloc de statistiques lu sur le reporting, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. Suite du portail vendeur (liste et détail des produits, page de statistiques à partir d'un point d'accès REST du `reporting-service`), puis observabilité et finitions.
+2. Suite du portail vendeur (liste et détail des produits), puis observabilité et finitions.
 
 ## Glossaire
 
