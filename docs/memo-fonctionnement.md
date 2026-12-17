@@ -13,7 +13,7 @@ Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogu
 | catalog-service | Reçoit les modèles et variants des vendeurs (REST), applique les règles métier, publie les événements, répond aux requêtes de lecture | MongoDB | Complet, application Spring Boot |
 | quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Complet, application Spring Boot |
 | notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Complet, application Spring Boot |
-| reporting-service | Garde l'historique des événements du catalogue et calcule des statistiques | BigQuery (prévu) | Cœur (domaine et cas d'usage) fait ; adaptateur BigQuery, Kafka et application à faire |
+| reporting-service | Garde l'historique des événements du catalogue et calcule des statistiques | BigQuery (émulateur pour l'instant) | Cœur et adaptateur BigQuery faits ; Kafka et application à faire |
 | seller-portal | Portail vendeur (Vue 3) : crée un produit et ses variants en appelant le catalogue | Aucune | Création de produit et de variants |
 
 ### Le trajet d'un événement
@@ -225,12 +225,22 @@ BigQuery est l'entrepôt de données de Google Cloud. Il répond à un autre bes
 - Cas d'usage `ConsulterStatistiques` : lit les statistiques calculées par l'entrepôt.
 - Port de sortie `EntrepotHistorique` : `contient`, `ajouter`, `statistiques`. Les tests utilisent un faux entrepôt en mémoire.
 
+### L'adaptateur BigQuery (fait)
+
+`EntrepotHistoriqueBigQuery` (dossier `infrastructure/adapter/out/bigquery`) implémente le port `EntrepotHistorique` avec le client Java officiel `google-cloud-bigquery`.
+
+- **Une table, une ligne par événement** : `evenement_id`, `type` (`MODELE_SOUMIS` ou `VARIANT_AJOUTE`), `modele_id`, `survenu_le` (horodatage), `nom`, `categorie`, `vendeur`. Les trois dernières colonnes restent vides pour un variant.
+- `initialiser()` crée le dataset et la table s'ils n'existent pas ; on peut l'appeler plusieurs fois.
+- `ajouter` utilise l'insertion `insertAll`, avec l'identifiant de l'événement comme identifiant de ligne.
+- `contient` est une requête `COUNT(*)` avec un paramètre nommé ; `statistiques` envoie trois requêtes SQL (`GROUP BY` catégorie, `GROUP BY` vendeur, nombre de variants) : c'est l'entrepôt qui calcule, pas le Java.
+- **Tests** : 7 tests avec Testcontainers et l'émulateur (`ghcr.io/goccy/bigquery-emulator:0.6.5`, module `testcontainers-gcloud`). Chaque test crée sa propre table, donc aucun ne dépend d'un autre. Le client se branche sur l'émulateur en changeant l'adresse et en n'envoyant aucun identifiant (`NoCredentials`).
+- Le module Testcontainers `gcloud` est marqué en incubation : son API peut changer.
+
 ### Ce qui reste
 
-1. L'adaptateur BigQuery (création de la table, insertion, requêtes SQL), testé avec Testcontainers et l'émulateur.
-2. Le consommateur Kafka (retries et DLT comme les autres), l'application Spring Boot, l'émulateur dans `docker-compose.yml` et un essai à la main avec le vrai catalogue.
+1. Le consommateur Kafka (retries et DLT comme les autres), l'application Spring Boot, l'émulateur dans `docker-compose.yml` et un essai à la main avec le vrai catalogue.
 
-Limite à traiter plus tard : l'enregistrement fait « regarder si l'événement existe, puis l'ajouter », ce qui laisse une petite fenêtre de doublon si deux messages identiques arrivent en même temps ; on verra ce que l'entrepôt offre pour la fermer.
+Limites à traiter plus tard : l'enregistrement fait « regarder si l'événement existe, puis l'ajouter », ce qui laisse une petite fenêtre de doublon si deux messages identiques arrivent en même temps ; et l'adaptateur n'a été essayé qu'avec l'émulateur, pas avec le vrai BigQuery (le SQL géré peut différer, et l'insertion en flux peut dépendre du type de compte Google).
 
 ## Portail vendeur (Vue.js)
 
@@ -340,14 +350,14 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 17 décembre 2026 : 179 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61, reporting 19) et 24 tests pour le portail vendeur.
+Au 17 décembre 2026 : 186 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61, reporting 26) et 24 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
-| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture | Adaptateur BigQuery (émulateur), consommateur Kafka avec retries et DLT, application Spring Boot, essai avec le vrai catalogue |
+| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur | Consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, essai avec le vrai catalogue |
 | seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
 
 Prochaines étapes du plan :
