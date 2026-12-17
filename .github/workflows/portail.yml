@@ -1,0 +1,23 @@
+name: portail
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  portail:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: seller-portal
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: seller-portal/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

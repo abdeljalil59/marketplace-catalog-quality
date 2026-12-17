@@ -4,3 +4,5 @@ target/
 .vscode/
 *.class
 *.log
+node_modules/
+dist/
