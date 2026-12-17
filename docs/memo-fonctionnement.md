@@ -122,6 +122,7 @@ Tous les événements du catalogue passent par le topic `catalog.modeles.v1`. La
 - **Doublons** : la livraison est « au moins une fois », donc le même `eventId` peut arriver deux fois. Chaque service est idempotent.
 - **Message illisible** (JSON cassé, champ manquant) : inutile de réessayer, le message part tout de suite dans le topic des messages morts `catalog.modeles.v1.DLT` (DLT = *dead-letter topic*).
 - **Panne temporaire** (base injoignable) : trois nouvelles tentatives après 1, 2 et 4 secondes, puis envoi dans le `.DLT`.
+- **Messages morts** : un message dans le `.DLT` n'est plus traité par personne. Une fois la cause corrigée, un outil de rejeu les renvoie dans le topic d'origine (aujourd'hui seul `reporting-service` en a un, voir « Rejouer la DLT »). Le rejeu n'a de sens que si le consommateur est idempotent, ce que chaque service est déjà.
 
 ## Qualité : évaluer chaque modèle
 
@@ -252,6 +253,29 @@ BigQuery est l'entrepôt de données de Google Cloud. Il répond à un autre bes
 - L'accès est en lecture seule : un `POST /statistiques` répond 405.
 - Dépendances ajoutées : `spring-boot-starter-webmvc` et, pour les tests, `spring-boot-starter-webmvc-test`. Le reporting ouvre donc un serveur web : `server.port=8081`, parce que le catalogue occupe déjà le 8080.
 - **Tests** : 4 tests de contrôleur (200 en JSON, trois indicateurs présents, un seul appel du cas d'usage, 405 en écriture), sans serveur, avec `MockMvc` en mode autonome comme pour le catalogue.
+
+### Rejouer la DLT (fait)
+
+Un message qui échoue après ses réessais finit dans `catalog.modeles.v1.DLT` et n'est plus traité. Pour le retraiter une fois la cause corrigée :
+
+- **Point d'accès** : `POST /admin/dlt/rejouer` (port 8081) renvoie `{"rejoues": n}`, le nombre de messages renvoyés dans le topic d'origine. Il répond 409 si un autre rejeu est déjà en cours.
+- **Cas d'usage** `RejouerMessagesEnEchec` : il ne fait que déléguer au port de sortie `RejeuDeLaDlt`, mais il pose un **verrou** (un seul rejeu à la fois, libéré même si le rejeu échoue), pour qu'un double clic ne rejoue pas tout deux fois. Le cas d'usage est un objet unique dans l'application, sinon le verrou ne servirait à rien.
+- **Adaptateur** `RejeuDeLaDltKafka` (`infrastructure/adapter/out/kafka`) :
+  - il note la fin de la DLT au départ et ne lit pas au-delà : un message qui échoue encore retourne dans la DLT derrière cette limite, sans boucle infinie ;
+  - il republie chaque message avec la même clé et la même partition, donc l'ordre par modèle est conservé ;
+  - il a son propre groupe de consommateurs (`reporting-service-rejeu`) et n'enregistre sa position qu'en fin de rejeu, jusqu'à la limite notée : un second rejeu ne reprend que les nouveaux messages morts, et un message mort arrivé pendant le rejeu n'est pas perdu.
+- **Tests** : 4 pour le cas d'usage (nombre rejoué, second rejeu refusé pendant qu'un autre tourne, nouveau rejeu possible ensuite, verrou libéré après une panne), 4 avec un vrai Kafka pour l'adaptateur (rejeu avec les clés, DLT vide, pas de second rejeu des mêmes messages, seulement les nouveaux), 4 pour le contrôleur (200, 409, un seul rejeu par appel, lecture refusée en 405).
+- **Limites** : un message illisible rejoué échoue de nouveau et retourne dans la DLT, donc chaque rejeu le renvoie ; il faut corriger la cause (ou purger le topic) avant. Le point d'accès `/admin` n'est **pas protégé** : acceptable en local, à sécuriser avant toute vraie exposition. Seule une DLT à une partition est testée. Le rejeu est limité à 30 secondes.
+
+### Surveiller la DLT (fait)
+
+`GET /admin/dlt` (port 8081) renvoie `{"enAttente": n}` : le nombre de messages morts qui n'ont pas encore été rejoués. C'est ce chiffre qui dit s'il faut lancer un rejeu.
+
+- Calcul (`SurveillanceDltKafka`) : fin de la DLT moins la position enregistrée par le groupe de rejeu (`reporting-service-rejeu`) ; sans position enregistrée, on compte depuis le début de la DLT.
+- La consultation ne modifie rien : elle ne s'abonne à rien et ne valide aucune position, donc consulter n'empêche jamais un rejeu ensuite (un test le vérifie).
+- Découpage : port d'entrée `ConsulterMessagesEnAttente`, port de sortie `SurveillanceDlt`, cas d'usage `ConsulterMessagesEnAttenteHandler` (simple délégation), contrôleur `EtatDltController`. Les beans sont dans `ConfigurationRejeu`.
+- **Tests** : 1 pour le cas d'usage, 5 avec un vrai Kafka pour l'adaptateur (DLT vide, messages comptés, zéro après un rejeu, seulement les nouveaux après un rejeu, consultation sans effet de bord), 4 pour le contrôleur.
+- Même limite que le rejeu : le point d'accès `/admin` n'est pas protégé.
 
 ### Essai à la main du reporting
 
@@ -390,20 +414,20 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 48) et 64 tests pour le portail vendeur.
+Au 17 décembre 2026 : 230 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 70) et 64 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
-| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue, point d'accès REST `GET /statistiques` | Essai avec le vrai BigQuery |
+| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue, point d'accès REST `GET /statistiques`, rejeu de la DLT (`POST /admin/dlt/rejouer`), nombre de messages en attente (`GET /admin/dlt`) | Essai avec le vrai BigQuery |
 | seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, bloc de statistiques lu sur le reporting, liste filtrée et paginée, détail d'un produit, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. Observabilité et finitions (Kafka, style du portail).
+2. Finitions : surveillance du retard des consommateurs, rejeu et surveillance de la DLT dans les autres services, protection du point d'accès `/admin`, style du portail.
 
 ## Glossaire
 
