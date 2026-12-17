@@ -277,6 +277,21 @@ Un message qui échoue après ses réessais finit dans `catalog.modeles.v1.DLT` 
 - **Tests** : 1 pour le cas d'usage, 5 avec un vrai Kafka pour l'adaptateur (DLT vide, messages comptés, zéro après un rejeu, seulement les nouveaux après un rejeu, consultation sans effet de bord), 4 pour le contrôleur.
 - Même limite que le rejeu : le point d'accès `/admin` n'est pas protégé.
 
+### Observabilité avec Actuator (fait)
+
+Spring Boot Actuator ajoute des points d'accès destinés à l'exploitation. Ils sont sur le même port que le service (8081).
+
+- `GET /actuator/health` : `UP` ou `DOWN` pour l'ensemble, avec le détail de chaque composant (`management.endpoint.health.show-details=always`). C'est ce qu'interrogent Kubernetes ou Cloud Run pour décider de redémarrer un service ou de lui envoyer du trafic.
+- `GET /actuator/metrics` : mémoire, threads, requêtes HTTP… fournis par Micrometer sans code (`management.endpoints.web.exposure.include=health,metrics`).
+- **Trois indicateurs sur mesure**, tous construits avec la même classe `SanteDependance` (dossier `infrastructure/health`) : elle reçoit une « vérification » qui renvoie des détails ou lève une erreur, et en déduit `UP` ou `DOWN`.
+  - `bigQuery` : le dataset existe (`VerificationBigQuery`).
+  - `kafka` : le cluster répond, avec son nombre de nœuds (`VerificationKafka`, délai de 3 secondes pour ne pas bloquer le point d'accès quand Kafka est en panne).
+  - `dlt` : le nombre de messages morts en attente, repris du cas d'usage `ConsulterMessagesEnAttente`. Une DLT non vide ne fait pas passer le service en `DOWN` : c'est un signal à surveiller, pas une panne.
+- Le nom d'un composant vient du nom du bean sans le suffixe `HealthIndicator` (`bigQueryHealthIndicator` donne `bigQuery`). Les beans sont dans `ConfigurationSante`.
+- **Spring Boot 4** a déplacé ces classes : `Health` et `HealthIndicator` sont dans `org.springframework.boot.health.contributor` (et non plus `org.springframework.boot.actuate.health`).
+- **Tests** : 3 pour `SanteDependance` (UP avec détails, DOWN sur erreur, DOWN sur exception vérifiée), 2 pour Kafka (nombre de nœuds, cluster injoignable), 2 pour BigQuery avec l'émulateur (dataset présent, dataset absent) et 3 qui démarrent l'application complète avec Kafka et l'émulateur et l'interrogent en HTTP (santé `UP` avec les trois composants, DLT vide, métriques exposées).
+- **Limites** : les détails de santé sont visibles sans authentification, acceptable en local ; l'indicateur `dlt` ouvre un client Kafka à chaque appel ; les autres services n'ont pas encore Actuator.
+
 ### Essai à la main du reporting
 
 1. `docker compose up -d` (pour cet essai, seuls `catalog-mongo`, `catalog-kafka` et `reporting-bigquery` sont nécessaires).
@@ -414,20 +429,20 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 17 décembre 2026 : 230 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 70) et 64 tests pour le portail vendeur.
+Au 17 décembre 2026 : 240 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 80) et 64 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
-| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue, point d'accès REST `GET /statistiques`, rejeu de la DLT (`POST /admin/dlt/rejouer`), nombre de messages en attente (`GET /admin/dlt`) | Essai avec le vrai BigQuery |
+| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue, point d'accès REST `GET /statistiques`, rejeu de la DLT (`POST /admin/dlt/rejouer`), nombre de messages en attente (`GET /admin/dlt`), santé et métriques (Actuator) | Essai avec le vrai BigQuery |
 | seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, bloc de statistiques lu sur le reporting, liste filtrée et paginée, détail d'un produit, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. Finitions : surveillance du retard des consommateurs, rejeu et surveillance de la DLT dans les autres services, protection du point d'accès `/admin`, style du portail.
+2. Finitions : Actuator dans les autres services, surveillance du retard des consommateurs, rejeu et surveillance de la DLT dans les autres services, protection du point d'accès `/admin`, style du portail.
 
 ## Glossaire
 
