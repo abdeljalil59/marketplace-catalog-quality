@@ -6,14 +6,14 @@ Mis à jour le 16 décembre 2026 · Robert
 
 ## Vue d'ensemble
 
-Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs. Un portail Vue.js permet à un vendeur d'alimenter le catalogue depuis son navigateur. Un quatrième service, `reporting-service`, est en construction : il gardera l'historique des événements dans BigQuery pour répondre à des questions statistiques.
+Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs. Un portail Vue.js permet à un vendeur d'alimenter le catalogue depuis son navigateur. Un quatrième service, `reporting-service`, garde l'historique des événements dans BigQuery (l'émulateur en local) pour répondre à des questions statistiques.
 
 | Service | Rôle | Base de données | État |
 | --- | --- | --- | --- |
 | catalog-service | Reçoit les modèles et variants des vendeurs (REST), applique les règles métier, publie les événements, répond aux requêtes de lecture | MongoDB | Complet, application Spring Boot |
 | quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Complet, application Spring Boot |
 | notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Complet, application Spring Boot |
-| reporting-service | Garde l'historique des événements du catalogue et calcule des statistiques | BigQuery (émulateur pour l'instant) | Cœur et adaptateur BigQuery faits ; Kafka et application à faire |
+| reporting-service | Garde l'historique des événements du catalogue et calcule des statistiques | BigQuery (émulateur en local) | Complet, application Spring Boot |
 | seller-portal | Portail vendeur (Vue 3) : crée un produit et ses variants en appelant le catalogue | Aucune | Création de produit et de variants |
 
 ### Le trajet d'un événement
@@ -203,7 +203,7 @@ Ce que le vendeur doit faire pour vérifier :
 - L'adaptateur accepte aussi `http://` : pour de vrais vendeurs, n'accepter que `https://` et refuser les adresses internes.
 - Il n'y a pas encore d'endpoint pour enregistrer un abonnement : `AbonnementRepositoryPostgres.enregistrer` est utilisé par les tests ; pour l'essai à la main, l'abonnement est inséré en SQL.
 
-## Reporting : l'historique pour l'analyse (en construction)
+## Reporting : l'historique pour l'analyse
 
 ### À quoi sert BigQuery
 
@@ -236,11 +236,33 @@ BigQuery est l'entrepôt de données de Google Cloud. Il répond à un autre bes
 - **Tests** : 7 tests avec Testcontainers et l'émulateur (`ghcr.io/goccy/bigquery-emulator:0.6.5`, module `testcontainers-gcloud`). Chaque test crée sa propre table, donc aucun ne dépend d'un autre. Le client se branche sur l'émulateur en changeant l'adresse et en n'envoyant aucun identifiant (`NoCredentials`).
 - Le module Testcontainers `gcloud` est marqué en incubation : son API peut changer.
 
+### Le consommateur Kafka et l'application (fait)
+
+- `TraducteurEvenementCatalogue` lit l'enveloppe JSON (`eventId`, `type`, `aggregateId`, `occurredAt`, `data`) et produit un `EvenementCatalogue`. La date `occurredAt` est lue comme une date ISO, avec `Z` ou un décalage horaire. Un message illisible (JSON cassé, champ manquant, type inconnu, date invalide) devient une `MessageIllisible`.
+- `ListenerEvenementsCatalogue` reçoit le message sur `reporting.kafka.topic` avec le groupe `reporting.kafka.group-id` et appelle le cas d'usage `EnregistrerEvenementCatalogue`.
+- `ConfigurationConsommateurKafka` reprend le modèle des autres services : 3 réessais avec une attente qui double (1 s, 2 s, 4 s, au plus 10 s), puis envoi dans `<topic>.DLT` sur la même partition ; une `MessageIllisible` n'est jamais rejouée. Le groupe lit depuis le début (`earliest`) : au premier démarrage, il relit tout l'historique du topic.
+- `ConfigurationApplication` assemble le tout. Le client BigQuery se règle par la configuration : avec `reporting.bigquery.endpoint` il parle à l'émulateur sans identifiants ; sans cette propriété, il utiliserait le vrai BigQuery. La table est créée au démarrage si elle n'existe pas.
+- Propriétés (`application.properties`) : `reporting.bigquery.project|endpoint|dataset|table`, `reporting.kafka.bootstrap-servers|topic|group-id`.
+- **Tests** : 10 pour le traducteur, 5 pour le consommateur (message valide, ordre conservé, message illisible vers la DLT sans réessai, erreur temporaire rejouée, erreur persistante vers la DLT après 4 tentatives, avec un vrai Kafka) et 3 de bout en bout (application complète avec Kafka et l'émulateur : la table est créée, un modèle et un variant publiés apparaissent dans les statistiques, un événement publié deux fois n'est compté qu'une fois).
+
+### Essai à la main du reporting
+
+1. `docker compose up -d` (pour cet essai, seuls `catalog-mongo`, `catalog-kafka` et `reporting-bigquery` sont nécessaires).
+2. Lancer `CatalogServiceApplication` (port 8080) et `ReportingApplication` (elle n'ouvre pas de port web).
+3. Créer un produit et des variants dans le portail (`npm run dev` dans `seller-portal`).
+4. Interroger l'émulateur. Dans Git Bash :
+
+```
+curl -s -X POST -H "Content-Type: application/json" "http://localhost:9050/bigquery/v2/projects/reporting/queries" -d '{"query":"SELECT categorie, COUNT(*) AS n FROM `reporting.reporting.evenements_catalogue` WHERE type = \"MODELE_SOUMIS\" GROUP BY categorie","useLegacySql":false}'
+```
+
+La réponse contient `rows` avec une ligne par catégorie. Le nom de la table est `projet.dataset.table`. Dans PowerShell, la commande équivalente est `Invoke-RestMethod` avec le même corps JSON.
+
 ### Ce qui reste
 
-1. Le consommateur Kafka (retries et DLT comme les autres), l'application Spring Boot, l'émulateur dans `docker-compose.yml` et un essai à la main avec le vrai catalogue.
+Le `reporting-service` n'expose pas encore ses statistiques : elles ne se lisent qu'en interrogeant BigQuery. Un point d'accès REST (qui servirait aussi une page de statistiques dans le portail) est la suite naturelle.
 
-Limites à traiter plus tard : l'enregistrement fait « regarder si l'événement existe, puis l'ajouter », ce qui laisse une petite fenêtre de doublon si deux messages identiques arrivent en même temps ; et l'adaptateur n'a été essayé qu'avec l'émulateur, pas avec le vrai BigQuery (le SQL géré peut différer, et l'insertion en flux peut dépendre du type de compte Google).
+Limites à traiter plus tard : l'enregistrement fait « regarder si l'événement existe, puis l'ajouter », ce qui laisse une petite fenêtre de doublon si deux messages identiques arrivent en même temps ; l'adaptateur n'a été essayé qu'avec l'émulateur, pas avec le vrai BigQuery (le SQL géré peut différer, et l'insertion en flux peut dépendre du type de compte Google) ; et l'émulateur tourne sans volume : un conteneur recréé repart sans données, alors que le groupe de consommateurs a déjà validé ses positions dans Kafka (pour tout relire, changer le `group-id`).
 
 ## Portail vendeur (Vue.js)
 
@@ -328,7 +350,7 @@ Chaque service est découpé en trois couches, et les dépendances ne vont que d
 
 ### Docker Compose
 
-Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). Le conteneur notification-postgres (PostgreSQL 17, port 5433, base notification) sert à notification-service ; quality-postgres (PostgreSQL 17, port 5434, base quality) sert à quality-service. Un docker compose down supprime les données (pas de volume) : pour faire une pause, utiliser docker compose stop puis docker compose start.
+Le fichier `docker-compose.yml` à la racine démarre `catalog-mongo` (MongoDB 8.0 en replica set `rs0`, port 27018) et `catalog-kafka` (Kafka `apache/kafka:4.0.0`, port 9092). Le conteneur notification-postgres (PostgreSQL 17, port 5433, base notification) sert à notification-service ; quality-postgres (PostgreSQL 17, port 5434, base quality) sert à quality-service ; reporting-bigquery (émulateur BigQuery `ghcr.io/goccy/bigquery-emulator:0.6.5`, port 9050, projet `reporting`) sert à reporting-service. Pour alléger la machine, `docker compose stop postgres quality-postgres` arrête les deux bases dont on n'a pas besoin pour l'essai du reporting. Un docker compose down supprime les données (pas de volume) : pour faire une pause, utiliser docker compose stop puis docker compose start.
 
 ### Essai à la main de la chaîne webhooks
 
@@ -350,20 +372,20 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 17 décembre 2026 : 186 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61, reporting 26) et 24 tests pour le portail vendeur.
+Au 17 décembre 2026 : 204 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61, reporting 44) et 24 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
-| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur | Consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, essai avec le vrai catalogue |
+| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Point d'accès REST pour lire les statistiques, essai avec le vrai BigQuery |
 | seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. Finir `reporting-service` (BigQuery), suite du portail vendeur (liste et détail des produits), puis observabilité et finitions.
+2. Suite du portail vendeur (liste et détail des produits, page de statistiques à partir d'un point d'accès REST du `reporting-service`), puis observabilité et finitions.
 
 ## Glossaire
 

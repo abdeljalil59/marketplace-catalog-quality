@@ -47,3 +47,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  bigquery-emulator:
+    image: ghcr.io/goccy/bigquery-emulator:0.6.5
+    container_name: reporting-bigquery
+    command: ["--project=reporting"]
+    ports:
+      - "9050:9050"
