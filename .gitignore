@@ -6,3 +6,5 @@ target/
 *.log
 node_modules/
 dist/
+hs_err_pid*.log
+replay_pid*.log
