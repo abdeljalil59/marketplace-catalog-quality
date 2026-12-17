@@ -13,6 +13,7 @@
         <module>catalog-service</module>
         <module>quality-service</module>
         <module>notification-service</module>
+        <module>reporting-service</module>
     </modules>
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
