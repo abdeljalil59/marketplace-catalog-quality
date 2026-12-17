@@ -309,12 +309,14 @@ Les tests sont rangés à côté du fichier qu'ils testent (`catalogApi.test.js`
 
 ### Les composants
 
-- `api/catalogApi.js` : le seul endroit qui fait du HTTP. `soumettreModele` envoie `POST /modeles`, `ajouterVariant` envoie `POST /modeles/{id}/variants`. Un refus du catalogue devient une `ErreurCatalogue` (code HTTP et corps de la réponse).
+- `api/catalogApi.js` : le seul endroit qui fait du HTTP. `soumettreModele` envoie `POST /modeles`, `ajouterVariant` envoie `POST /modeles/{id}/variants`. `listerModeles` envoie `GET /modeles` avec les filtres facultatifs (catégorie, vendeur), la page et la taille ; `lireModele` envoie `GET /modeles/{id}`. Un refus du catalogue devient une `ErreurCatalogue` (code HTTP et corps de la réponse).
 - `components/FormulaireModele.vue` : le formulaire « Créer un produit ». Une fois le produit créé, il annonce l'événement `cree` avec l'identifiant et les axes.
 - `components/FormulaireVariant.vue` : un champ par axe, affiché sous le premier formulaire une fois le produit créé.
 - `api/reportingApi.js` : `lireStatistiques` envoie `GET /statistiques`. Un refus du reporting devient une `ErreurReporting` (code HTTP).
 - `components/StatistiquesCatalogue.vue` : charge les statistiques à l'affichage et montre l'un des quatre états : chargement, erreur (« indisponibles »), aucune donnée, ou deux tableaux (modèles par catégorie, par vendeur) et le nombre de variants. Le bouton « Actualiser » relit les statistiques.
-- `App.vue` : relie les composants (le formulaire de variant reçoit l'identifiant et les axes du produit créé) et affiche le bloc de statistiques en dessous.
+- `components/ListeModeles.vue` : la liste des produits (nom, catégorie, vendeur, nombre de variants), avec filtres par catégorie et par vendeur, boutons Précédent / Suivant et Actualiser. Le catalogue ne renvoie pas de total : « Suivant » est désactivé quand une page compte moins de 20 produits. Changer de filtre revient à la première page. Le bouton « Voir » annonce l'identifiant choisi (événement `selection`).
+- `components/DetailModele.vue` : le détail d'un produit (fiche technique et tableau des variants, avec une colonne par axe dans l'ordre des axes). Il gère quatre états : chargement, introuvable (404), erreur, affichage. Le bouton « Fermer » annonce l'événement `ferme`.
+- `App.vue` : relie les composants. Le formulaire de variant reçoit l'identifiant et les axes du produit créé ; la liste se recharge quand un produit est créé (en changeant sa clé `:key`) ; le produit choisi dans la liste s'affiche dans le détail ; le bloc de statistiques est en dessous. Quand on ajoute un variant, le compteur de la liste ne bouge qu'après un clic sur Actualiser.
 
 ### Fiche technique et axes de variation
 
@@ -326,7 +328,7 @@ Les tests sont rangés à côté du fichier qu'ils testent (`catalogApi.test.js`
 
 1. Démarrer les conteneurs (`docker compose start`), l'application `CatalogServiceApplication` (port 8080) et, pour le bloc de statistiques, `ReportingApplication` (port 8081). Sans le reporting, le bloc affiche « indisponibles » et le reste du portail fonctionne.
 2. Dans `seller-portal` : `npm install` la première fois, puis `npm run dev`, et ouvrir `http://localhost:5173`.
-3. Les tests : `npm test` (33 tests, sans catalogue ni réseau : `fetch` est remplacé par un faux).
+3. Les tests : `npm test` (64 tests, sans catalogue ni réseau : `fetch` est remplacé par un faux).
 
 ## Architecture hexagonale et règles du code
 
@@ -388,7 +390,7 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 48) et 33 tests pour le portail vendeur.
+Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notification 61, reporting 48) et 64 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
@@ -396,12 +398,12 @@ Au 17 décembre 2026 : 208 tests Java verts (catalogue 59, qualité 40, notifica
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
 | reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture, adaptateur BigQuery testé avec l'émulateur, consommateur Kafka avec retries et DLT, application Spring Boot, émulateur dans Docker Compose, test de bout en bout, essai avec le vrai catalogue, point d'accès REST `GET /statistiques` | Essai avec le vrai BigQuery |
-| seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, bloc de statistiques lu sur le reporting, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
+| seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, bloc de statistiques lu sur le reporting, liste filtrée et paginée, détail d'un produit, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. Suite du portail vendeur (liste et détail des produits), puis observabilité et finitions.
+2. Observabilité et finitions (Kafka, style du portail).
 
 ## Glossaire
 

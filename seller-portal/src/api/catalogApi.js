@@ -32,10 +32,36 @@ async function envoyerEnPost(url, corps) {
     return contenu
 }
 
+async function envoyerEnGet(url) {
+    const reponse = await fetch(url)
+    const contenu = await lireJson(reponse)
+    if (!reponse.ok) {
+        throw new ErreurCatalogue(reponse.status, contenu)
+    }
+    return contenu
+}
+
 export function soumettreModele(modele) {
     return envoyerEnPost('/modeles', modele)
 }
 
 export function ajouterVariant(modeleId, valeurs) {
     return envoyerEnPost(`/modeles/${encodeURIComponent(modeleId)}/variants`, { valeurs })
+}
+
+export function listerModeles({ categorie = '', vendeur = '', page = 0, taille = 20 } = {}) {
+    const parametres = new URLSearchParams()
+    if (categorie) {
+        parametres.set('categorie', categorie)
+    }
+    if (vendeur) {
+        parametres.set('vendeur', vendeur)
+    }
+    parametres.set('page', page)
+    parametres.set('taille', taille)
+    return envoyerEnGet(`/modeles?${parametres}`)
+}
+
+export function lireModele(id) {
+    return envoyerEnGet(`/modeles/${encodeURIComponent(id)}`)
 }
