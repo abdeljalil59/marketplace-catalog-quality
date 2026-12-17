@@ -6,13 +6,14 @@ Mis à jour le 16 décembre 2026 · Robert
 
 ## Vue d'ensemble
 
-Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs. Un portail Vue.js permet à un vendeur d'alimenter le catalogue depuis son navigateur.
+Trois services travaillent ensemble et ne se parlent que par Kafka : le catalogue écrit, la qualité évalue, la notification prévient les vendeurs. Un portail Vue.js permet à un vendeur d'alimenter le catalogue depuis son navigateur. Un quatrième service, `reporting-service`, est en construction : il gardera l'historique des événements dans BigQuery pour répondre à des questions statistiques.
 
 | Service | Rôle | Base de données | État |
 | --- | --- | --- | --- |
 | catalog-service | Reçoit les modèles et variants des vendeurs (REST), applique les règles métier, publie les événements, répond aux requêtes de lecture | MongoDB | Complet, application Spring Boot |
 | quality-service | Évalue la conformité de chaque modèle à partir des événements | PostgreSQL | Complet, application Spring Boot |
 | notification-service | Prévient chaque vendeur par un webhook signé | PostgreSQL | Complet, application Spring Boot |
+| reporting-service | Garde l'historique des événements du catalogue et calcule des statistiques | BigQuery (prévu) | Cœur (domaine et cas d'usage) fait ; adaptateur BigQuery, Kafka et application à faire |
 | seller-portal | Portail vendeur (Vue 3) : crée un produit et ses variants en appelant le catalogue | Aucune | Création de produit et de variants |
 
 ### Le trajet d'un événement
@@ -202,6 +203,35 @@ Ce que le vendeur doit faire pour vérifier :
 - L'adaptateur accepte aussi `http://` : pour de vrais vendeurs, n'accepter que `https://` et refuser les adresses internes.
 - Il n'y a pas encore d'endpoint pour enregistrer un abonnement : `AbonnementRepositoryPostgres.enregistrer` est utilisé par les tests ; pour l'essai à la main, l'abonnement est inséré en SQL.
 
+## Reporting : l'historique pour l'analyse (en construction)
+
+### À quoi sert BigQuery
+
+BigQuery est l'entrepôt de données de Google Cloud. Il répond à un autre besoin que MongoDB ou PostgreSQL :
+
+| | PostgreSQL / MongoDB (nos services) | BigQuery |
+| --- | --- | --- |
+| Usage | L'application lit et écrit une ligne à la fois, très vite | On pose des questions sur des millions de lignes : combien de produits par catégorie, par vendeur, par semaine ? |
+| Écriture | Mises à jour fréquentes | On ajoute des lignes, on les modifie rarement |
+| Interrogation | Par identifiant | En SQL, avec des agrégations (`COUNT`, `GROUP BY`) |
+
+`reporting-service` sera un consommateur de plus du topic `catalog.modeles.v1`, avec son propre groupe. Chaque événement reçu deviendra une ligne d'historique, sur laquelle on pose ensuite des questions en SQL. Pour apprendre sans compte Google, on utilisera l'émulateur BigQuery de goccy (image Docker `ghcr.io/goccy/bigquery-emulator`), branché avec le client Java officiel ; passer au vrai BigQuery ne changera que la configuration. L'émulateur ne gère pas tout le SQL : on garde des requêtes simples.
+
+### Le cœur du service (fait)
+
+- `EvenementCatalogue` : un type fermé (*sealed*) à deux cas, `ModeleSoumis` (identifiant d'événement, modèle, date, nom, catégorie, vendeur) et `VariantAjoute` (identifiant d'événement, modèle, date). L'événement `VariantAjoute` ne porte ni vendeur ni catégorie : on ne les invente pas.
+- `StatistiquesCatalogue` : nombre de modèles par catégorie, nombre de modèles par vendeur, nombre de variants. Les maps sont copiées et non modifiables.
+- Cas d'usage `EnregistrerEvenementCatalogue` : un événement déjà reçu (même identifiant) n'est pas enregistré une seconde fois ; le résultat dit `NOUVEAU` ou `DEJA_ENREGISTRE`.
+- Cas d'usage `ConsulterStatistiques` : lit les statistiques calculées par l'entrepôt.
+- Port de sortie `EntrepotHistorique` : `contient`, `ajouter`, `statistiques`. Les tests utilisent un faux entrepôt en mémoire.
+
+### Ce qui reste
+
+1. L'adaptateur BigQuery (création de la table, insertion, requêtes SQL), testé avec Testcontainers et l'émulateur.
+2. Le consommateur Kafka (retries et DLT comme les autres), l'application Spring Boot, l'émulateur dans `docker-compose.yml` et un essai à la main avec le vrai catalogue.
+
+Limite à traiter plus tard : l'enregistrement fait « regarder si l'événement existe, puis l'ajouter », ce qui laisse une petite fenêtre de doublon si deux messages identiques arrivent en même temps ; on verra ce que l'entrepôt offre pour la fermer.
+
 ## Portail vendeur (Vue.js)
 
 Le dossier `seller-portal` est une application web à part, à la racine du dépôt. Ce n'est pas un module Maven : elle a son propre `package.json` (l'équivalent du `pom.xml`) et ses dépendances sont dans `node_modules/`, jamais commité.
@@ -263,7 +293,7 @@ Chaque service est découpé en trois couches, et les dépendances ne vont que d
 - Un **port** est une interface. Exemple : `EnvoiWebhook` (port de sortie) est implémenté par `EnvoiWebhookHttp` (adaptateur) ; le cas d'usage ne sait pas qu'il parle en HTTP.
 - Conséquence : on teste les cas d'usage avec de faux adaptateurs en mémoire, sans Docker.
 - Les règles sont vérifiées par des tests **ArchUnit** (`ArchitectureTest`) : le domaine ne dépend que du JDK ; l'application ne dépend ni de l'infrastructure ni de Spring.
-- Paquets : `io.github.abdeljalil59.catalogquality.<catalog|quality|notification>` suivis de `domain`, `application`, `infrastructure`.
+- Paquets : `io.github.abdeljalil59.catalogquality.<catalog|quality|notification|reporting>` suivis de `domain`, `application`, `infrastructure`.
 - Maven : un projet racine `marketplace-catalog-quality` et un module par service, avec Java 25, Spring Boot 4.1.3 (import du BOM), Testcontainers 2.0.5, JUnit 6.1.3 et ArchUnit 1.5.1.
 
 ## Méthode de travail : TDD et Git
@@ -310,19 +340,20 @@ Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApp
 
 ## Où on en est et ce qui reste
 
-Au 16 décembre 2026 : 160 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61) et 24 tests pour le portail vendeur.
+Au 17 décembre 2026 : 179 tests Java verts au dernier état fusionné (catalogue 59, qualité 40, notification 61, reporting 19) et 24 tests pour le portail vendeur.
 
 | Service | Fait | Reste |
 | --- | --- | --- |
 | catalog-service | Écriture, outbox, relais Kafka, CQRS (projection, liste, détail, statistiques) | Rien de prévu |
 | quality-service | Domaine, cas d'usage, PostgreSQL, Kafka avec retries et DLT, application Spring Boot, PostgreSQL dans Docker Compose, test de bout en bout, essai avec le vrai catalogue | Rien de prévu |
 | notification-service | Domaine, cas d'usage, envoi HTTP signé, adaptateurs PostgreSQL, registre modèle → vendeur, consommateur Kafka avec retries et DLT, planificateur, application Spring Boot, PostgreSQL dans Docker Compose, faux vendeur de test, essai complet à la main puis avec le vrai catalogue | Rien de prévu |
+| reporting-service | Domaine, cas d'usage, port de sortie, test d'architecture | Adaptateur BigQuery (émulateur), consommateur Kafka avec retries et DLT, application Spring Boot, essai avec le vrai catalogue |
 | seller-portal | Socle Vue 3 + Vite + Vitest, client du catalogue, formulaire de création de produit, ajout de variants, essai à la main avec le vrai catalogue, tests lancés par GitHub Actions | Liste et détail des produits (lecture CQRS), style de l'écran |
 
 Prochaines étapes du plan :
 
 1. Faire tourner les trois services ensemble (catalogue, qualité, notification) avec un seul scénario d'essai.
-2. `reporting-service` (BigQuery), suite du portail vendeur (liste et détail des produits), puis observabilité et finitions.
+2. Finir `reporting-service` (BigQuery), suite du portail vendeur (liste et détail des produits), puis observabilité et finitions.
 
 ## Glossaire
 
