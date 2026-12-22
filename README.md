@@ -143,5 +143,4 @@ docker-compose.yml      Conteneurs de développement
 ```
 
 ## Auteur
-
-Robert ([abdeljalil59](https://github.com/abdeljalil59)).
+[abdeljalil59](https://github.com/abdeljalil59)).
