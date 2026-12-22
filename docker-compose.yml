@@ -54,3 +54,9 @@ services:
     command: ["--project=reporting"]
     ports:
       - "9050:9050"
+
+  ministack:
+    image: ministackorg/ministack:full
+    container_name: reporting-s3
+    ports:
+      - "4566:4566"
