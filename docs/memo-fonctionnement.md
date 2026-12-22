@@ -434,6 +434,17 @@ Dans Git Bash, la dernière commande se préfixe par `MSYS_NO_PATHCONV=1` (sinon
 
 Avec le vrai catalogue : lancer aussi `QualityApplication` et `CatalogServiceApplication`, soumettre un modèle par `POST http://localhost:8080/modeles`, puis lire la table `evaluation` dans `quality-postgres` et la table `livraison` dans `notification-postgres`. Les anciens événements du topic sont relus au démarrage d'un service dont le groupe Kafka est neuf (`earliest`) ; la table `evenement_traite` évite de les traiter deux fois.
 
+### Lab S3 et Athena, sans Java (fait)
+
+Préparation à une mission où les données vivent sur AWS (S3 pour les fichiers, Athena pour les interroger en SQL). Le dossier `lab-athena/` du repo s'utilise sans écrire de Java.
+
+- **Idée** : dans un data lake, le stockage, la description des tables et le calcul sont trois briques séparées. S3 garde des fichiers (JSON, CSV, Parquet). Un catalogue (Glue) décrit chaque table : un nom, des colonnes, un dossier S3 et un format. Athena lit le catalogue, va chercher les fichiers concernés et exécute le SQL, jointures comprises. Il n'y a ni clé primaire ni contrainte : les contrôles sont à la charge des couches.
+- **Trois couches** : bronze (JSON brut tel que reçu), silver (contrôlé, dédoublonné, en général en Parquet), gold (croisé et agrégé pour le métier).
+- **Partition** : le dossier `dt=2026-12-22` dans la clé S3. Filtrer dessus (`WHERE dt = ...`) évite de lire tous les fichiers, donc réduit le temps et le coût.
+- **Émulateur** : MiniStack (service `ministack` de `docker-compose.yml`, port 4566, image `full` qui contient Athena). Il garde tout en mémoire : après `docker compose stop`, relancer `setup.ps1`. Il exécute le SQL avec DuckDB et non avec Trino comme le vrai Athena, et `CREATE DATABASE` y passe par Glue.
+- **Contenu** : 79 événements du catalogue rangés par date, un fichier de vendeurs, `setup.ps1` (bucket, envoi des fichiers, base `lake`, tables `evenement` et `vendeur`), `sql.ps1` (lance un fichier `.sql` et affiche le résultat), 8 exercices avec corrections testées (agrégats, partition, jointures, `LEFT JOIN`, fonction fenêtre, table gold).
+- **Pas fait** : écrire les couches bronze, silver et gold depuis le code Java (abandonné au profit de la pratique SQL), essai sur le vrai AWS.
+
 ## Où on en est et ce qui reste
 
 Au 22 décembre 2026 : 247 tests Java verts (catalogue 66, qualité 40, notification 61, reporting 80) et 64 tests pour le portail vendeur.
